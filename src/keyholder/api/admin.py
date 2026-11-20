@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from keyholder.api.dependencies import DB, admin
 from keyholder.backends.registry import backend_configs
+from keyholder.config import Settings
 from keyholder.models import ApplicationData, Backend, Customer, CustomerMapping, Registration, now
 from keyholder.schemas import (
     BackendView,
@@ -126,6 +127,31 @@ def token_result(request: Request, customer: Customer, token: str) -> TokenResul
     )
 
 
+def register_customer(body: CustomerCreate, settings: Settings, db: DB) -> tuple[Customer, str]:
+    token = generate_token()
+    customer = Customer(
+        name=body.name,
+        telegram=body.telegram,
+        phone=body.phone,
+        token_hash=hash_token(token),
+        token_encrypted=encrypt(settings, token),
+        policy=body.policy.model_dump(),
+    )
+    customer.mapping = CustomerMapping(
+        backend_id=body.backend_id, upstream_username=body.upstream_username
+    )
+    db.add(customer)
+    db.flush()
+    db.add(
+        Registration(
+            backend_id=body.backend_id,
+            upstream_username=body.upstream_username,
+            customer_id=customer.id,
+        )
+    )
+    return customer, token
+
+
 @router.post("/customers", response_model=TokenResult, status_code=201)
 def create(body: CustomerCreate, request: Request, db: DB) -> TokenResult:
     if not db.get(Backend, body.backend_id) or body.backend_id not in request.app.state.backends:
@@ -134,28 +160,8 @@ def create(body: CustomerCreate, request: Request, db: DB) -> TokenResult:
     if existing:
         customer = find(db, existing.customer_id)
         return retrieve_token(customer.id, request, db)
-    token = generate_token()
-    customer = Customer(
-        name=body.name,
-        telegram=body.telegram,
-        phone=body.phone,
-        token_hash=hash_token(token),
-        token_encrypted=encrypt(request.app.state.settings, token),
-        policy=body.policy.model_dump(),
-    )
-    customer.mapping = CustomerMapping(
-        backend_id=body.backend_id, upstream_username=body.upstream_username
-    )
-    db.add(customer)
     try:
-        db.flush()
-        db.add(
-            Registration(
-                backend_id=body.backend_id,
-                upstream_username=body.upstream_username,
-                customer_id=customer.id,
-            )
-        )
+        customer, token = register_customer(body, request.app.state.settings, db)
         db.commit()
     except IntegrityError:
         db.rollback()

@@ -68,6 +68,26 @@ def test_operation_transport_from_async_panel_operation(
     assert operation(client, "users")[0]["id"] == "marzban-default"
 
 
+@pytest.mark.parametrize("name", ["user-create", "user-update"])
+def test_failed_panel_write_is_reported_without_replay(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    from keyholder.backends.base import UpstreamError
+
+    calls = []
+
+    async def panel(operation: str, args: dict[str, Any]) -> Any:
+        calls.append(operation)
+        raise UpstreamError("private upstream diagnostic")
+
+    monkeypatch.setattr(admin_operations, "panel_operation", panel)
+    with pytest.raises(admin_operations.OperatorError) as caught:
+        admin_operations.execute(name, {"username": "alice"})
+    assert calls == [name]
+    assert "Check the user's state" in str(caught.value)
+    assert "private" not in str(caught.value)
+
+
 def test_account_quota_updates_keep_credentials_and_usage(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import exists, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -16,6 +16,7 @@ from keyholder.billing_models import (
     Allocation,
     BillingAction,
     Gift,
+    GiftReferral,
     Payment,
     Purchase,
     Referral,
@@ -153,35 +154,68 @@ def purchase_view(db: Session, row: Purchase) -> dict[str, Any]:
     }
 
 
+def qualifying_payment(customer_id: Any) -> Any:
+    refunds = (
+        select(func.coalesce(func.sum(Refund.amount_minor), 0))
+        .where(Refund.payment_id == Payment.id)
+        .correlate(Payment)
+        .scalar_subquery()
+    )
+    return exists(
+        select(Payment.id)
+        .where(
+            Payment.customer_id == customer_id,
+            Payment.status == "confirmed",
+            Payment.amount_minor > refunds,
+        )
+        .correlate_except(Payment)
+    )
+
+
 def qualifying(db: Session, customer_id: str) -> bool:
-    return any(
-        p.amount_minor > refunded(db, p.id)
-        for p in db.scalars(
-            select(Payment).where(Payment.customer_id == customer_id, Payment.status == "confirmed")
+    return bool(db.scalar(select(qualifying_payment(customer_id))))
+
+
+def active_gift(referral_id: Any) -> Any:
+    return (
+        select(GiftReferral.gift_id)
+        .join(Gift, Gift.id == GiftReferral.gift_id)
+        .where(GiftReferral.referral_id == referral_id, Gift.reversed_at.is_(None))
+        .scalar_subquery()
+    )
+
+
+def gift_members(db: Session, gift_id: str) -> list[str]:
+    return list(
+        db.scalars(
+            select(GiftReferral.referral_id)
+            .where(GiftReferral.gift_id == gift_id)
+            .order_by(GiftReferral.position)
         )
     )
 
 
 def referral_view(db: Session, row: Referral) -> dict[str, Any]:
     qualifies = qualifying(db, row.customer_id)
+    gift_id = db.scalar(select(active_gift(row.id)))
     return {
         "id": row.id,
         "customer_id": row.customer_id,
         "referrer_id": row.referrer_id,
         "introduced_at": timestamp(row.introduced_at),
         "created_at": timestamp(row.created_at),
-        "gift_id": row.gift_id,
+        "gift_id": gift_id,
         "qualifies": qualifies,
-        "eligible": qualifies and row.gift_id is None,
+        "eligible": qualifies and gift_id is None,
     }
 
 
-def gift_view(row: Gift) -> dict[str, Any]:
+def gift_view(db: Session, row: Gift) -> dict[str, Any]:
     return {
         "id": row.id,
         "referrer_id": row.referrer_id,
         "description": row.description,
-        "referral_ids": row.referral_ids,
+        "referral_ids": gift_members(db, row.id),
         "delivered_at": timestamp(row.delivered_at),
         "created_at": timestamp(row.created_at),
         "reversed_at": timestamp(row.reversed_at),
@@ -299,13 +333,16 @@ def create_gift(db: Session, values: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(422, "Select unique referrals")
     rows = [require(db, Referral, rid) for rid in ids]
     if any(
-        r.referrer_id != values["referrer_id"] or r.gift_id or not qualifying(db, r.customer_id)
+        r.referrer_id != values["referrer_id"]
+        or db.scalar(select(active_gift(r.id)))
+        or not qualifying(db, r.customer_id)
         for r in rows
     ):
         raise HTTPException(409, "Every selected referral must be eligible for this recommender")
-    row = Gift(**values)
+    row = Gift(**{key: value for key, value in values.items() if key != "referral_ids"})
     db.add(row)
     db.flush()
-    for referral in rows:
-        referral.gift_id = row.id
-    return gift_view(row)
+    for position, referral in enumerate(rows):
+        db.add(GiftReferral(gift_id=row.id, referral_id=referral.id, position=position))
+    db.flush()
+    return gift_view(db, row)

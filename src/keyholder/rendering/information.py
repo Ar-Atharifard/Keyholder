@@ -25,8 +25,12 @@ def information_profile(info: SubscriptionInfo, status: str, now: int | None = N
         if info.total
         else "UNLIMITED DATA"
     )
+    if status == "limited":
+        traffic = "QUOTA EXHAUSTED | " + traffic
     current = int(time.time()) if now is None else now
-    if info.expire:
+    if status == "expired":
+        time_left = "EXPIRED"
+    elif info.expire:
         seconds = max(0, info.expire - current)
         time_left = "EXPIRED" if seconds == 0 else f"{(seconds + 86399) // 86400}D LEFT"
     else:

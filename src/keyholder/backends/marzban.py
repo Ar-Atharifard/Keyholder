@@ -31,9 +31,13 @@ class MarzbanBackend:
         self.token = settings.marzban_token.get_secret_value()
         self.lock = asyncio.Lock()
 
-    async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    async def request(
+        self, method: str, path: str, *, allow_missing: bool = False, **kwargs: Any
+    ) -> httpx.Response:
         try:
             async with self.client.stream(method, self.settings.marzban_url + path, **kwargs) as r:
+                if allow_missing and r.status_code == 404:
+                    return httpx.Response(404)
                 r.raise_for_status()
                 chunks = bytearray()
                 async for chunk in r.aiter_bytes():

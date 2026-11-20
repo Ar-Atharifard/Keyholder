@@ -2,12 +2,53 @@
 
 The administrator ledger belongs to Keyholder. Marzban remains authoritative for
 service status, expiry, quota and selected inbounds. Recording a purchase, confirmed
-payment or delivered gift does not change the panel. Use explicit `user update`
-operations separately after reviewing the agreed terms.
+payment or delivered gift by itself has no effect on the panel. An explicitly
+confirmed new sale can also provision the customer account.
 
 The command examples below use the separate public `keyholder-admin` client.
 Install/configure that client and a compatible server dispatcher first; the backend
 package does not provide these shell commands.
+
+## Sell a new subscription
+
+After verifying the transfer in your bank history, run `keyholder sale new` in
+an interactive terminal or send `/sale new` in the private administrator bot.
+Both collect the username, quota, duration, price and receiving-account alias.
+The price is in toman by default. Review the summary and confirm once. For a
+scripted sale, supply the same values explicitly:
+
+```sh
+keyholder sale new alice --quota 20 --days 30 --amount 100000 \
+  --receiving-account bank --reference BANK_REFERENCE --confirm
+```
+
+The one-message bot form is
+`/sale new alice quota=20 days=30 amount=100000 receiving_account=bank reference=BANK_REFERENCE`.
+The bot asks for one confirmation. Optional inputs include the bank reference
+and the referring customer. The scripted form can also supply the customer's
+display name, contacts, and inbounds. Use `--received` (or `received=` in the bot)
+if the verified amount differs from the price. Full payment is required before
+this flow creates a **new** panel account. Excess funds stay unallocated.
+
+Keyholder records the purchase, bank payment and allocation together before
+provisioning the panel account. After activation, it returns the stable link.
+The CLI shows it on a private terminal or saves it via `--save-link NEW_FILE`.
+Use an unused username. If the panel already has the username, the sale stays
+pending and the existing account is never adopted by this operation.
+
+Keep the sale ID. If activation is pending, use `keyholder sale resume SALE_ID`
+or `/sale resume SALE_ID`. Retry delivery with this ID even after a lost response.
+Use `sale list` or `/sale list` to find a recent sale. Use the same `--key`
+(`key=` in Telegram) and inputs if the first request may never have arrived.
+A marked panel account can be recognized after a lost response, so retrying
+does not reapply quota or restart expiry. Attach a receipt with `keyholder sale receipt SALE_ID ./receipt.png` or send
+`/sale receipt SALE_ID` and then the image.
+
+For existing customers, `sale record` combines purchase, verified payment and
+allocation in one confirmation. It accepts partial payment and leaves the
+remaining balance open. Apply the agreed renewal separately with `user update`.
+The lower-level commands below are useful for pending or split payments,
+corrections, and historical records.
 
 ## Record a purchase and payment
 
