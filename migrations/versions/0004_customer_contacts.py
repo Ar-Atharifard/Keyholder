@@ -12,12 +12,18 @@ depends_on = None
 def upgrade() -> None:
     op.add_column("customers", sa.Column("telegram", sa.String(64), nullable=True))
     op.add_column("customers", sa.Column("phone", sa.String(16), nullable=True))
+    telegram = (
+        "telegram COLLATE NOCASE"
+        if op.get_context().dialect.name == "sqlite"
+        else "lower(telegram)"
+    )
     op.create_index(
         "uq_customers_telegram",
         "customers",
-        [sa.text("telegram COLLATE NOCASE")],
+        [sa.text(telegram)],
         unique=True,
         sqlite_where=sa.text("telegram IS NOT NULL"),
+        postgresql_where=sa.text("telegram IS NOT NULL"),
     )
     op.create_index(
         "uq_customers_phone",
@@ -25,6 +31,7 @@ def upgrade() -> None:
         ["phone"],
         unique=True,
         sqlite_where=sa.text("phone IS NOT NULL"),
+        postgresql_where=sa.text("phone IS NOT NULL"),
     )
 
 

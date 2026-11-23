@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from keyholder import admin_operations as operator
@@ -16,6 +16,7 @@ from keyholder.api.admin import register_customer
 from keyholder.backends.base import UpstreamError
 from keyholder.billing_models import BillingAction, Payment, Purchase
 from keyholder.billing_schemas import Amount, BankPaymentInput, PaymentInput, PurchaseInput
+from keyholder.db import begin_business_write
 from keyholder.models import Backend, Customer, Registration, now
 from keyholder.schemas import CustomerCreate
 from keyholder.vault import decrypt
@@ -237,7 +238,7 @@ def execute_sale(operation: str, args: dict[str, Any]) -> dict[str, Any]:
     finally:
         operator.SELECTED.reset(token)
     with sessions() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+        begin_business_write(db)
         action = billing.require(db, BillingAction, sale_id)
         result = _status(db, action)
         customer = billing.require(db, Customer, result["customer_id"])

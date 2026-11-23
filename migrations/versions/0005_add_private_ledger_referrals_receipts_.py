@@ -73,6 +73,7 @@ def upgrade() -> None:
         ["receiving_account", "reference"],
         unique=True,
         sqlite_where=sa.text("reference IS NOT NULL AND status != 'void'"),
+        postgresql_where=sa.text("reference IS NOT NULL AND status != 'void'"),
     )
     op.create_table(
         "purchases",

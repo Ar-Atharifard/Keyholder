@@ -250,34 +250,66 @@ def _execute(operation: str, args: dict[str, Any]) -> Any:
                 "a change may already have been applied."
             ) from error
     if operation == "doctor":
-        import sqlite3
+        from pathlib import Path
 
-        from sqlalchemy.engine import make_url
+        from sqlalchemy import func, make_url, select, text
 
+        from keyholder.db import make_database, read_sqlite
+        from keyholder.models import Customer, CustomerMapping, Registration
         from keyholder.vault import decrypt
 
         settings = operation_settings()
-        filename = make_url(settings.database_url).database
-        with sqlite3.connect("file:" + str(filename) + "?mode=ro", uri=True) as db:
-            integrity = db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-            foreign_keys = not db.execute("PRAGMA foreign_key_check").fetchall()
-            revision = db.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            rows = db.execute(
-                "SELECT c.token_encrypted,c.token_hash FROM registrations r "
-                "JOIN customers c ON c.id=r.customer_id "
-                "WHERE c.status!='revoked' AND r.backend_id=?",
-                (backend_id(),),
-            ).fetchall()
-            archived = db.execute(
-                "SELECT count(*) FROM customers c JOIN customer_mappings m ON m.customer_id=c.id "
-                "WHERE c.status='revoked' AND m.backend_id=?",
-                (backend_id(),),
-            ).fetchone()[0]
-            canonical = db.execute(
-                "SELECT upstream_username FROM registrations WHERE backend_id=?", (backend_id(),)
-            ).fetchall()
+        url = make_url(settings.database_url)
+        sqlite = url.get_backend_name() == "sqlite"
+        engine = (
+            read_sqlite(Path(url.database or ""))
+            if sqlite
+            else make_database(settings.database_url)[0]
+        )
+        try:
+            with engine.connect() as db:
+                if sqlite:
+                    integrity = db.exec_driver_sql("PRAGMA integrity_check").scalars().all() == [
+                        "ok"
+                    ]
+                    foreign_keys = db.exec_driver_sql("PRAGMA foreign_key_check").first() is None
+                else:
+                    db.exec_driver_sql("SET TRANSACTION READ ONLY")
+                    integrity = (
+                        None  # PostgreSQL physical checks are performed by database tooling.
+                    )
+                    foreign_keys = not db.scalar(
+                        text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_constraint
+                            WHERE connamespace = current_schema()::regnamespace
+                              AND contype = 'f' AND NOT convalidated
+                        )
+                    """)
+                    )
+                revision: str = db.execute(
+                    text("SELECT version_num FROM alembic_version")
+                ).scalar_one()
+                vault_rows = db.execute(
+                    select(Customer.token_encrypted, Customer.token_hash)
+                    .join(Registration, Customer.id == Registration.customer_id)
+                    .where(Customer.status != "revoked", Registration.backend_id == backend_id())
+                ).all()
+                archived = db.execute(
+                    select(func.count())
+                    .select_from(Customer)
+                    .join(CustomerMapping, Customer.id == CustomerMapping.customer_id)
+                    .where(Customer.status == "revoked", CustomerMapping.backend_id == backend_id())
+                ).scalar_one()
+                canonical = db.scalars(
+                    select(Registration.upstream_username).where(
+                        Registration.backend_id == backend_id()
+                    )
+                ).all()
+        finally:
+            engine.dispose()
         retrievable = 0
-        for encrypted, digest in rows:
+        for encrypted, digest in vault_rows:
             try:
                 decrypt(settings, encrypted, digest)
                 retrievable += 1
@@ -292,7 +324,7 @@ def _execute(operation: str, args: dict[str, Any]) -> Any:
             asyncio.run(panel_operation("users", {})) if selected.provider == "marzban" else None
         )
         names = {u["username"] for u in users} if users is not None else None
-        mapped = {r[0] for r in canonical}
+        mapped = set(canonical)
         return {
             "backend_id": backend_id(),
             "database_integrity": integrity,
@@ -305,10 +337,10 @@ def _execute(operation: str, args: dict[str, Any]) -> Any:
             "profile_source": settings.profile_source,
             "cdn_hosts": settings.allowed_cdn_hosts,
             "registration_inventory_matches": names == mapped if names is not None else None,
-            "healthy": integrity
+            "healthy": integrity is not False
             and foreign_keys
             and (names is None or names == mapped)
-            and retrievable == len(rows),
+            and retrievable == len(vault_rows),
         }
     if operation == "health":
         return api("GET", "/health")

@@ -69,6 +69,7 @@ Index(
     Payment.reference,
     unique=True,
     sqlite_where=text("reference IS NOT NULL AND status != 'void'"),
+    postgresql_where=text("reference IS NOT NULL AND status != 'void'"),
 )
 
 

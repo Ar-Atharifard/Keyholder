@@ -4,7 +4,7 @@ import hashlib
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import select, text
+from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from keyholder import billing, storage
@@ -18,6 +18,7 @@ from keyholder.billing_schemas import (
     ReservationInput,
     UsageInput,
 )
+from keyholder.db import begin_business_write
 from keyholder.models import now
 from keyholder.object_storage import ObjectStorage
 
@@ -71,7 +72,7 @@ def reconcile(request: Request) -> dict[str, Any]:
 
 @router.put("/storage/usage/recovery")
 def report_recovery(body: UsageInput, db: DB) -> dict[str, Any]:
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_business_write(db)
     storage.report(db, "recovery", body.size_bytes)
     db.commit()
     return {"scope": "recovery", "size_bytes": body.size_bytes}
@@ -83,7 +84,7 @@ def reservation_create(
 ) -> dict[str, Any]:
     if not 16 <= len(identifier) <= 128 or identifier == "receipt-io":
         raise HTTPException(422, "Invalid reservation identity")
-    db.execute(text("BEGIN IMMEDIATE"))
+    begin_business_write(db)
     try:
         result = storage.reserve(
             db, request.app.state.settings, identifier, body.scope, body.size_bytes, body.temporary

@@ -17,7 +17,7 @@ def upgrade() -> None:
     members = []
     active = {}
     for gift_id, raw, reversed_at in gifts:
-        for position, referral_id in enumerate(json.loads(raw)):
+        for position, referral_id in enumerate(json.loads(raw) if isinstance(raw, str) else raw):
             members.append({"gift_id": gift_id, "referral_id": referral_id, "position": position})
             if reversed_at is None:
                 if referral_id in active:
@@ -36,7 +36,12 @@ def upgrade() -> None:
         "customer_referrals", naming_convention={"fk": "fk_%(table_name)s_%(column_0_name)s"}
     ) as batch:
         batch.drop_index("ix_customer_referrals_gift_id")
-        batch.drop_constraint("fk_customer_referrals_gift_id", type_="foreignkey")
+        constraint = next(
+            fk["name"]
+            for fk in sa.inspect(conn).get_foreign_keys("customer_referrals")
+            if fk["constrained_columns"] == ["gift_id"]
+        )
+        batch.drop_constraint(constraint or "fk_customer_referrals_gift_id", type_="foreignkey")
         batch.drop_column("gift_id")
     op.drop_column("referral_gifts", "referral_ids")
     table = op.create_table(
@@ -58,10 +63,20 @@ def downgrade() -> None:
         "referral_gifts",
         sa.Column("referral_ids", sa.JSON(), nullable=False, server_default=sa.text("'[]'")),
     )
-    op.execute("""
-        ALTER TABLE customer_referrals ADD COLUMN gift_id VARCHAR(36)
-        REFERENCES referral_gifts (id)
-    """)
+    if conn.dialect.name == "sqlite":
+        op.execute("""
+            ALTER TABLE customer_referrals ADD COLUMN gift_id VARCHAR(36)
+            REFERENCES referral_gifts (id)
+        """)
+    else:
+        op.add_column("customer_referrals", sa.Column("gift_id", sa.String(36)))
+        op.create_foreign_key(
+            "fk_customer_referrals_gift_id",
+            "customer_referrals",
+            "referral_gifts",
+            ["gift_id"],
+            ["id"],
+        )
     op.create_index("ix_customer_referrals_gift_id", "customer_referrals", ["gift_id"])
     for gift_id, reversed_at in conn.execute(
         sa.text("SELECT id, reversed_at FROM referral_gifts")

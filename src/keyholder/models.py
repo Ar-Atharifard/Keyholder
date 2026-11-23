@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, String, text
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, String, func, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -43,15 +43,17 @@ class Customer(Base):
 
 Index(
     "uq_customers_telegram",
-    Customer.telegram.collate("NOCASE"),
+    func.lower(Customer.telegram),
     unique=True,
     sqlite_where=text("telegram IS NOT NULL"),
+    postgresql_where=text("telegram IS NOT NULL"),
 )
 Index(
     "uq_customers_phone",
     Customer.phone,
     unique=True,
     sqlite_where=text("phone IS NOT NULL"),
+    postgresql_where=text("phone IS NOT NULL"),
 )
 
 
@@ -72,7 +74,7 @@ class ApplicationData(Base):
 
 
 class Registration(Base):
-    """One canonical identity per upstream account, enforced atomically in SQLite."""
+    """One canonical identity per upstream account, enforced by the database."""
 
     __tablename__ = "registrations"
     backend_id: Mapped[str] = mapped_column(ForeignKey("backends.id"), primary_key=True)

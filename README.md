@@ -9,7 +9,7 @@ receipt images without automatically changing a customer's proxy plan.
 
 | Repository | Responsibility |
 | --- | --- |
-| **keyholder** (this repository) | API, SQLite database and migrations, account operations, subscription rendering and billing/storage rules |
+| **keyholder** (this repository) | API, database and migrations, account operations, subscription rendering and billing/storage rules |
 | [keyholder-admin](https://github.com/Ar-Atharifard/keyholder-admin) | Independently installed CLI and Telegram management client |
 
 The backend and client are independently installed and communicate through the
@@ -35,8 +35,8 @@ uv run uvicorn keyholder.main:create_app --factory --host 127.0.0.1 --port 18000
 
 The Dockerfile builds the API image; `docker-compose.yml` is an application example,
 not a complete VPS deployment. Apply migrations explicitly and keep administration
-on a trusted private interface. SQLite with one application worker is supported;
-arbitrary database engines and panel APIs are not.
+on a trusted private interface. Keyholder supports PostgreSQL and SQLite with one
+application worker.
 
 ## Documentation
 

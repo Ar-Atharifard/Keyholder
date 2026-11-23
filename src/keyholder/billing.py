@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import exists, func, select, text
+from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,7 @@ from keyholder.billing_models import (
     Referral,
     Refund,
 )
+from keyholder.db import begin_business_write
 from keyholder.models import Customer, now
 
 PRECISION = {"IRR": 0, "USDT": 6, "LTC": 8}
@@ -54,12 +55,12 @@ def require[T](db: Session, model: type[T], identifier: str) -> T:
 def mutate(
     db: Session, key: str, operation: str, body: dict[str, Any], work: Callable[[], dict[str, Any]]
 ) -> dict[str, Any]:
-    """Serialize short SQLite writes; replay the original result after uncertain responses."""
+    """Apply a ledger change once and replay its original result."""
     digest = hashlib.sha256(
         json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     try:
-        db.execute(text("BEGIN IMMEDIATE"))
+        begin_business_write(db)
         previous = db.get(BillingAction, key)
         if previous:
             if previous.operation != operation or previous.request_hash != digest:
