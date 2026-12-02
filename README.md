@@ -2,7 +2,7 @@
 
 Keyholder is a backend for managing proxy subscriptions through Marzban.
 
-[![CI](https://github.com/Ar-Atharifard/Marzban-Keyholder/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Ar-Atharifard/Marzban-Keyholder/actions/workflows/ci.yml)
+[![CI](https://github.com/Ar-Atharifard/Keyholder/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Ar-Atharifard/Keyholder/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
 
@@ -97,7 +97,7 @@ Default-branch runs make checked build artifacts available for download.
 ## Related repositories
 
 - [Keyholder Admin](https://github.com/Ar-Atharifard/Keyholder-Admin) provides the CLI and Telegram client.
-- [Kyholder-Infra](https://github.com/Ar-Atharifard/Kyholder-Infra) contains Ansible and recovery tooling for operators.
+- [Keyholder Infra](https://github.com/Ar-Atharifard/Kyholder-Infra) contains Ansible and recovery tooling for operators.
 
 ## Development process
 
