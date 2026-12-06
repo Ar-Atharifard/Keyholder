@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import Field
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -18,8 +18,12 @@ from keyholder.models import now
 router = APIRouter(prefix="/checkout/shop", dependencies=[Depends(authenticate)])
 
 
-class PromoInput(checkout.Actor):
+class PromoCode(BaseModel):
     code: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,32}$")
+
+
+class PromoInput(checkout.Actor, PromoCode):
+    pass
 
 
 @router.post("/start")
@@ -103,22 +107,21 @@ def issue(identifier: UUID, body: checkout.Actor, request: Request, db: DB) -> d
     if row.status == "draft":
         if row.list_toman != conf.checkout_shop_plans.get(row.quota_gib):
             raise HTTPException(409, "Price changed. Start a fresh order.")
-        expected = (
-            row.list_toman * conf.checkout_shop_intro_percent // 100
-            if (row.kind == "new" and shop.eligible(db, row.telegram_id))
-            else 0
-        )
+        expected = shop.intro_discount(db, conf, row.telegram_id, row.kind, row.list_toman)
         if row.intro_toman != expected:
             raise HTTPException(409, "First-order discount changed. Start a fresh order.")
         if row.promo_code:
             offer = db.get(ShopPromo, row.promo_code)
-            remaining = row.list_toman - row.intro_toman
             if (
                 not offer
                 or not offer.enabled
-                or row.promo_toman != min(remaining - 1, remaining * offer.percent // 100)
+                or row.promo_toman != shop.promo_discount(row, offer.percent)
             ):
                 raise HTTPException(409, "Discount changed. Request a fresh quote.")
+        if row.kind == "renew":
+            customer = shop.owned(db, body.telegram_id, row.customer_id or "")
+            if checkout.customer_panel(customer)[0] != row.backend_id:
+                raise HTTPException(409, "Service mapping changed. Start a fresh order.")
         row.status, row.expires_at = "awaiting", now() + shop.WINDOW
         row.receiving_account = conf.checkout_receiving_account
         db.commit()
@@ -146,6 +149,8 @@ def cancel(identifier: UUID, body: checkout.Actor, request: Request, db: DB) -> 
     row = shop.owns_order(db, body.telegram_id, str(identifier))
     if row.status not in shop.PAYABLE:
         raise HTTPException(409, "Ask support to resolve this order")
+    if row.status == "draft":
+        row.reserved_username = None
     row.status = "cancelled"
     db.commit()
     return shop.view(db, row, conf)
@@ -184,7 +189,7 @@ def promos(db: Session, args: dict[str, Any]) -> Any:
             {"code": row.code, "percent": row.percent, "enabled": row.enabled}
             for row in db.scalars(select(ShopPromo).order_by(ShopPromo.code))
         ]
-    body = PromoInput(telegram_id="1", code=args["code"])
+    body = PromoCode.model_validate(args)
     begin_business_write(db)
     code = body.code.upper()
     row = db.get(ShopPromo, code)

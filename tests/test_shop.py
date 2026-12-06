@@ -1,4 +1,5 @@
 import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +146,13 @@ def test_manual_checkout_and_retry(
             assert db.scalar(select(func.count(Payment.id))) == 2
             assert db.scalar(select(func.count(Purchase.id))) == 2
 
+        invite_shop_service = client.post(
+            "/admin/operations",
+            headers=HEADERS,
+            json={"operation": "checkout-invite", "args": {"customer": service["id"]}},
+        )
+        assert invite_shop_service.status_code == 409
+
         trial = post("/orders", {**referrer, "kind": "trial"})
         start_trial = "/orders/" + trial["id"] + "/trial"
         assert post(start_trial, referrer)["status"] == "applying"
@@ -167,3 +175,57 @@ def test_manual_checkout_and_retry(
         with app.state.sessions() as db:
             assert db.scalar(select(func.count(Customer.id))) == 2  # Paid service and trial.
             assert db.scalar(select(func.count(Payment.id))) == 2
+
+        # An old order must not disclose a token after ownership changes.
+        legacy = client.post(
+            "/admin/customers",
+            headers=HEADERS,
+            json={"name": "Legacy", "upstream_username": "legacy"},
+        ).json()["customer"]
+        panel["legacy"] = {
+            "status": "active",
+            "data_limit": 1024**3,
+            "used_traffic": 1,
+            "expire": int(now().timestamp()) + 3600,
+        }
+        bind = admin("checkout-invite", customer=legacy["id"])["invite"].split("start=")[1]
+        assert (
+            client.post(
+                "/checkout/link",
+                headers=BOT,
+                json={**actor, "language": "en", "code": bind},
+            ).status_code
+            == 200
+        )
+        renew = post(
+            "/orders", {**actor, "kind": "renew", "quota_gib": 10, "service": legacy["id"]}
+        )
+        root = "/orders/" + renew["id"]
+        post(root + "/issue", actor)
+        assert (
+            client.post(
+                "/admin/operations",
+                headers=HEADERS,
+                json={"operation": "checkout-unlink", "args": {"customer": legacy["id"]}},
+            ).status_code
+            == 409
+        )
+        post(root + "/receipt", {**actor, "text": "legacy bank reference"})
+        assert admin("checkout-approve-tap", order_id=renew["id"])["status"] == "applied"
+        admin("checkout-unlink", customer=legacy["id"])
+        notices = client.get("/checkout/shop/notices", headers=BOT).json()
+        old_notice = next(row for row in notices if row["id"] == renew["id"])
+        assert "subscription_url" not in old_notice
+        assert client.get("/checkout/shop/services/100001", headers=BOT).json() == [service]
+
+        monkeypatch.setattr(shop.secrets, "randbelow", lambda _: 12345)
+        offer = {"kind": "new", "quota_gib": 10, "username": "unused"}
+        abandoned = post("/orders", {**actor, **offer})
+        with app.state.sessions.begin() as db:
+            db.get(ShopOrder, abandoned["id"]).expires_at = now() - timedelta(seconds=1)
+        assert (
+            client.get("/checkout/shop/session/100001", headers=BOT).json()["order"]["status"]
+            == "quote_expired"
+        )
+        reclaimed = post("/orders", {**referrer, **offer})
+        assert reclaimed["username"] == abandoned["username"] == "unused12345"

@@ -102,6 +102,8 @@ def screen(body: ScreenInput, db: DB) -> dict[str, bool]:
 @router.post("/orders")
 def create(body: OrderInput, request: Request, db: DB) -> dict[str, Any]:
     conf = checkout.settings(request.app)
+    if conf.checkout_shop_plans:
+        raise HTTPException(409, "Use the self-service shop for new orders")
     expected = checkout.check_offer(request.app, db, body)
     order = checkout.create(db, body, conf, expected)
     return present_payment(order, conf)
@@ -255,8 +257,12 @@ def admin_shop(app: Any, operation: str, args: dict[str, Any], conf: Settings) -
         if operation == "checkout-cancel":
             begin_business_write(db)
             db.refresh(row)
-            if row.status != "review":
-                raise HTTPException(409, "Order is no longer awaiting review")
+            if row.status == "cancelled":
+                return shop.view(db, row, conf, owner=True)
+            if row.status not in (*shop.PAYABLE, "review"):
+                raise HTTPException(409, "Order can no longer be cancelled")
+            if row.status == "draft":
+                row.reserved_username = None
             row.status, row.receipt = "cancelled", None
             db.commit()
             return shop.view(db, row, conf, owner=True)

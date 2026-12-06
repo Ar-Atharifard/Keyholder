@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from keyholder.api.dependencies import DB, admin
 from keyholder.backends.registry import backend_configs
 from keyholder.config import Settings
+from keyholder.db import begin_business_write
 from keyholder.models import ApplicationData, Backend, Customer, CustomerMapping, Registration, now
 from keyholder.schemas import (
     BackendView,
@@ -201,15 +202,19 @@ def retrieve(customer_id: str, db: DB) -> Customer:
     },
 )
 def update(customer_id: str, body: CustomerUpdate, db: DB) -> Customer:
+    if {"telegram", "status"} & body.model_fields_set:
+        begin_business_write(db)
     customer = find(db, customer_id)
     if customer.status == "revoked":
         raise HTTPException(409, "Revoked customers are terminal")
     if body.name is not None:
         customer.name = body.name
     if "telegram" in body.model_fields_set and customer.telegram != body.telegram:
-        from keyholder.checkout import open_order
+        from keyholder.checkout import open_order, shop_order_pending
 
-        if customer.telegram_verified_at is not None and open_order(db, customer.id):
+        if customer.telegram_verified_at is not None and (
+            open_order(db, customer.id) or shop_order_pending(db, customer.id)
+        ):
             raise HTTPException(409, "Resolve the open checkout before changing Telegram identity")
         customer.telegram = body.telegram
         customer.telegram_verified_at = None
@@ -240,9 +245,14 @@ def update(customer_id: str, body: CustomerUpdate, db: DB) -> Customer:
     },
 )
 def mapping(customer_id: str, body: MappingInput, db: DB, request: Request) -> Customer:
+    from keyholder.checkout import shop_order_pending
+
+    begin_business_write(db)
     customer = find(db, customer_id)
     if customer.status == "revoked":
         raise HTTPException(409, "Revoked customers are terminal")
+    if shop_order_pending(db, customer_id):
+        raise HTTPException(409, "Resolve the open checkout before changing the service mapping")
     if not db.get(Backend, body.backend_id) or body.backend_id not in request.app.state.backends:
         raise HTTPException(422, "Unknown backend")
     existing = db.get(Registration, (body.backend_id, body.upstream_username))

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from pydantic import Field
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -25,7 +25,6 @@ from keyholder.models import Backend, Customer, Registration, now
 from keyholder.schemas import CustomerCreate
 from keyholder.vault import decrypt
 
-OPEN = ("draft", "awaiting", "review", "applying")
 PAYABLE = ("draft", "awaiting")
 PANEL_ERRORS = (operator.OperatorError, UpstreamError, TimeoutError, PermissionError)
 WINDOW = timedelta(hours=24)
@@ -95,7 +94,9 @@ def services(db: Session, actor: str) -> list[Customer]:
                 Customer.status == "active",
                 or_(
                     ShopService.telegram_id == actor,
-                    (Customer.telegram == actor) & Customer.telegram_verified_at.is_not(None),
+                    ShopService.customer_id.is_(None)
+                    & (Customer.telegram == actor)
+                    & Customer.telegram_verified_at.is_not(None),
                 ),
             )
             .order_by(Customer.created_at, Customer.id)
@@ -103,13 +104,16 @@ def services(db: Session, actor: str) -> list[Customer]:
     )
 
 
+def belongs_to(db: Session, customer: Customer, actor: str) -> bool:
+    relation = db.get(ShopService, customer.id)
+    if relation is not None:
+        return relation.telegram_id == actor
+    return customer.telegram == actor and customer.telegram_verified_at is not None
+
+
 def owned(db: Session, actor: str, identifier: str) -> Customer:
     row = billing.require(db, Customer, identifier)
-    relation = db.get(ShopService, identifier)
-    if row.status != "active" or not (
-        (relation and relation.telegram_id == actor)
-        or (row.telegram == actor and row.telegram_verified_at)
-    ):
+    if row.status != "active" or not belongs_to(db, row, actor):
         raise HTTPException(404, "Service not found")
     return row
 
@@ -127,7 +131,7 @@ def total(row: ShopOrder) -> int:
 
 def status(row: ShopOrder) -> str:
     if row.status in PAYABLE and row.expires_at.replace(tzinfo=UTC) <= now():
-        return "expired"
+        return "quote_expired" if row.status == "draft" else "expired"
     return row.status
 
 
@@ -152,6 +156,7 @@ def view(db: Session, row: ShopOrder, conf: Settings, *, owner: bool = False) ->
             receipt=row.receipt,
             receiving_account=row.receiving_account,
             can_approve=state in {"review", "applying"},
+            manual_review=state == "applying" and row.retry_at is None,
         )
     elif state == "awaiting":
         if row.receiving_account != conf.checkout_receiving_account:
@@ -160,7 +165,8 @@ def view(db: Session, row: ShopOrder, conf: Settings, *, owner: bool = False) ->
             card=conf.checkout_card_number.get_secret_value(), owner=conf.checkout_card_owner
         )
     elif state == "applied" and customer and customer.status == "active":
-        result["subscription_url"] = subscription(conf, customer)
+        if belongs_to(db, customer, row.telegram_id):
+            result["subscription_url"] = subscription(conf, customer)
     return result
 
 
@@ -184,6 +190,17 @@ def eligible(db: Session, actor: str) -> bool:
         )
     )
     return verified(db, actor) is None and not existing_paid_service
+
+
+def intro_discount(db: Session, conf: Settings, actor: str, kind: str, price: int) -> int:
+    if kind == "new" and conf.checkout_shop_intro_percent and eligible(db, actor):
+        return price * conf.checkout_shop_intro_percent // 100
+    return 0
+
+
+def promo_discount(row: ShopOrder, percent: int) -> int:
+    subtotal = row.list_toman - row.intro_toman
+    return min(subtotal - 1, subtotal * percent // 100)
 
 
 def wallet(db: Session, actor: str) -> int:
@@ -246,7 +263,8 @@ def reserve(app: FastAPI, db: Session, body: Offer) -> ShopOrder:
     price = 0 if trial else conf.checkout_shop_plans.get(quota)
     if price is None:
         raise HTTPException(422, "Plan is unavailable")
-    backend, customer_id, username = conf.checkout_shop_backend, None, None
+    backend, customer_id, username, upstream_username = conf.checkout_shop_backend, None, None, None
+    expired_draft = (ShopOrder.status == "draft") & (ShopOrder.expires_at <= now())
     if body.kind == "renew":
         customer = owned(db, body.telegram_id, body.service or "")
         backend, upstream_username = checkout.customer_panel(customer)
@@ -264,6 +282,7 @@ def reserve(app: FastAPI, db: Session, body: Offer) -> ShopOrder:
                 select(ShopOrder.reserved_username).where(
                     ShopOrder.backend_id == backend,
                     ShopOrder.reserved_username.in_(candidates),
+                    ~expired_draft,
                 )
             )
         )
@@ -301,11 +320,22 @@ def reserve(app: FastAPI, db: Session, body: Offer) -> ShopOrder:
     source = billing.require(db, Backend, backend)
     if source.provider != "marzban":
         raise HTTPException(409, "Shop requires a Marzban backend")
-    intro = (
-        price * conf.checkout_shop_intro_percent // 100
-        if body.kind == "new" and eligible(db, body.telegram_id)
-        else 0
-    )
+    if username:
+        db.execute(
+            update(ShopOrder)
+            .where(
+                ShopOrder.backend_id == backend,
+                ShopOrder.reserved_username == username,
+                expired_draft,
+            )
+            .values(reserved_username=None)
+        )
+    if customer_id:
+        customer = owned(db, body.telegram_id, customer_id)
+        if checkout.open_order(db, customer_id):
+            raise HTTPException(409, "Resolve the previous checkout before renewing")
+        if checkout.customer_panel(customer) != (backend, upstream_username):
+            raise HTTPException(409, "Service mapping changed. Start a fresh order.")
     row = ShopOrder(
         id=str(uuid4()),
         telegram_id=body.telegram_id,
@@ -316,7 +346,7 @@ def reserve(app: FastAPI, db: Session, body: Offer) -> ShopOrder:
         quota_gib=quota,
         status="draft",
         list_toman=price,
-        intro_toman=intro,
+        intro_toman=intro_discount(db, conf, body.telegram_id, body.kind, price),
         promo_toman=0,
         receiving_account=conf.checkout_receiving_account,
         expires_at=now() + WINDOW,
@@ -336,8 +366,7 @@ def apply_promo(db: Session, row: ShopOrder, code: str) -> None:
     if not promo or not promo.enabled:
         raise HTTPException(422, "Discount code unavailable")
     row.promo_code = promo.code
-    remaining = row.list_toman - row.intro_toman
-    row.promo_toman = min(remaining - 1, remaining * promo.percent // 100)
+    row.promo_toman = promo_discount(row, promo.percent)
     db.commit()
 
 
@@ -363,6 +392,8 @@ def submit(db: Session, row: ShopOrder, proof: Proof) -> None:
         return
     if row.status != "awaiting":
         raise HTTPException(409, "Order no longer accepts receipts")
+    if row.kind == "renew":
+        owned(db, row.telegram_id, row.customer_id or "")
     other = current(db, row.telegram_id)
     if other and other.id != row.id:
         raise HTTPException(409, "Contact support about this earlier transfer")
@@ -470,6 +501,8 @@ def fulfill(app: FastAPI, identifier: str, *, trial_actor: str | None = None) ->
             expected_username = row.reserved_username or (row.plan or {}).get("username")
             if row.backend_id != backend or expected_username != username:
                 raise HTTPException(409, "Service mapping changed. Review the order.")
+            if customer.status != ("active" if row.kind == "renew" else "disabled"):
+                raise HTTPException(409, "Service status changed. Review the order.")
             quota, plan = row.quota_gib * checkout.GIB, row.plan
             assert row.approved_at is not None
             approved = int(row.approved_at.replace(tzinfo=UTC).timestamp())
@@ -502,7 +535,10 @@ def fulfill(app: FastAPI, identifier: str, *, trial_actor: str | None = None) ->
                 if not panel_call(app, "checkout-write", backend, username, plan=plan)["applied"]:
                     set_retry(sessions, identifier, None)
                     return {**pending, "manual_review": True}
-        except PANEL_ERRORS:
+        except operator.OperatorError:
+            set_retry(sessions, identifier, None)
+            return {**pending, "manual_review": True}
+        except (UpstreamError, TimeoutError, PermissionError):
             set_retry(sessions, identifier, now() + timedelta(minutes=2))
             return {**pending, "retry": True}
         except HTTPException as error:
@@ -514,6 +550,11 @@ def fulfill(app: FastAPI, identifier: str, *, trial_actor: str | None = None) ->
             begin_business_write(db)
             row = billing.require(db, ShopOrder, identifier)
             customer = billing.require(db, Customer, row.customer_id or "")
+            expected_status = "disabled" if new else "active"
+            if customer.status != expected_status:
+                row.retry_at = None
+                db.commit()
+                return {**pending, "manual_review": True}
             if new:
                 customer.status = "active"
             row.status, row.receipt, row.retry_at = "applied", None, None

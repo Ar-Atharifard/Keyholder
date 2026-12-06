@@ -18,7 +18,13 @@ from keyholder import admin_operations as operator
 from keyholder import billing
 from keyholder.backends.base import UpstreamError
 from keyholder.billing_models import Payment
-from keyholder.checkout_models import CheckoutInvite, CheckoutNotice, CheckoutOrder
+from keyholder.checkout_models import (
+    CheckoutInvite,
+    CheckoutNotice,
+    CheckoutOrder,
+    ShopOrder,
+    ShopService,
+)
 from keyholder.config import Settings
 from keyholder.db import begin_business_write
 from keyholder.models import Customer, now
@@ -90,6 +96,7 @@ def redeem(db: Session, body: LinkInput) -> Customer:
     if invite is None or invite.expires_at.replace(tzinfo=UTC) <= now():
         raise HTTPException(404, "Invitation is invalid or expired")
     row = billing.require(db, Customer, invite.customer_id)
+    require_legacy_link(db, row.id)
     assigned = db.scalar(select(Customer.id).where(Customer.telegram == body.telegram_id))
     if (
         row.status != "active"
@@ -124,9 +131,32 @@ def open_order(db: Session, customer_id: str) -> CheckoutOrder | None:
     )
 
 
+def shop_order_pending(db: Session, customer_id: str) -> bool:
+    return (
+        db.scalar(
+            select(ShopOrder.id)
+            .where(
+                ShopOrder.customer_id == customer_id,
+                or_(
+                    ShopOrder.status.in_(("review", "applying")),
+                    (ShopOrder.status == "awaiting") & (ShopOrder.expires_at > now()),
+                ),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def require_legacy_link(db: Session, customer_id: str) -> None:
+    if db.get(ShopService, customer_id) is not None:
+        raise HTTPException(409, "This service is already assigned through the customer shop")
+
+
 def issue_invite(db: Session, customer_id: str, conf: Settings) -> dict[str, str]:
     begin_business_write(db)
     customer = billing.require(db, Customer, customer_id)
+    require_legacy_link(db, customer_id)
     if customer.status != "active":
         raise HTTPException(409, "Customer must be active in Keyholder")
     raw = secrets.token_urlsafe(24)
@@ -143,7 +173,8 @@ def issue_invite(db: Session, customer_id: str, conf: Settings) -> dict[str, str
 def unlink(db: Session, customer_id: str) -> dict[str, bool]:
     begin_business_write(db)
     row = billing.require(db, Customer, customer_id)
-    if open_order(db, customer_id):
+    require_legacy_link(db, customer_id)
+    if open_order(db, customer_id) or shop_order_pending(db, customer_id):
         raise HTTPException(409, "Resolve the open checkout before unlinking")
     row.telegram = None if row.telegram_verified_at is not None else row.telegram
     row.telegram_verified_at = None
