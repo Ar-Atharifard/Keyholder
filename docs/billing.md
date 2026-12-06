@@ -233,3 +233,31 @@ Store checkout prices, card details, and a distinct `KEYHOLDER_CHECKOUT_KEY` in
 private Core configuration. The customer bot uses that key on loopback.
 Set `KEYHOLDER_MANAGEMENT_CHECKOUT=true` for owner notices and use a separate
 customer Telegram token. Keep capturing the financial database offsite.
+
+## Self-service Telegram shop
+
+Set `KEYHOLDER_CHECKOUT_SHOP_PLANS` to offer fixed 30-day plans, for example
+`{"10":80000}` for 10 GB at 80,000 toman. Add approved prices for 15, 20, 30,
+50, 70, and 100 GB to make those plans available. New customers can buy with
+their Telegram numeric ID and a chosen service username. Existing customers can
+link their previous subscriptions with an owner-issued invitation.
+
+Each customer can own several subscriptions. Keyholder reserves a generated
+username and stores a quote before sending bank details. It creates a paid
+service account and ledger entries only after the owner verifies the transfer.
+Renewals preserve the subscription URL and add purchased quota to any usable
+remaining quota. A 1 GB, 24-hour trial is available once per Telegram account.
+
+The introductory discount defaults to 30% on the first new paid service.
+Additional percentage codes apply to the discounted subtotal. Use
+`checkout promo CODE PERCENT`, `checkout promos`, and
+`checkout promo-disable CODE` in the CLI or Telegram management bot.
+Referral balances count 10% of each referred customer's net confirmed bank
+payment, after refunds. The wallet screen displays accrued credit.
+
+Customers submit receipt text, a Telegram photo, or a PNG/JPEG under 3 MB. A
+photo is relayed to the private owner chat through Telegram. The order stores a
+receipt fingerprint to prevent exact resubmissions. Match each approval to a
+distinct credited bank transfer, since separate receipts can depict the same
+deposit. A retry of an approved order resumes delivery without taking payment
+again. The shop does not archive receipt images in B2.

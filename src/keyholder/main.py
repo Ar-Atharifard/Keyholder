@@ -1,9 +1,10 @@
+import asyncio
 import hashlib
 import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import httpx
 from fastapi import FastAPI, Request, Response
@@ -12,7 +13,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from starlette.exceptions import HTTPException
 
+from keyholder import shop
 from keyholder.api import admin, billing, checkout, operations, public, storage
+from keyholder.api import shop as shop_api
 from keyholder.backends.registry import backend_configs, build_backends
 from keyholder.config import Settings
 from keyholder.db import make_database
@@ -62,7 +65,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 trust_env=False,
             ) as client:
                 app.state.backends = build_backends(settings, client)
-                yield
+                retry_task = (
+                    asyncio.create_task(shop.retry_deliveries(app))
+                    if settings.checkout_shop_plans
+                    else None
+                )
+                try:
+                    yield
+                finally:
+                    if retry_task:
+                        retry_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await retry_task
         finally:
             engine.dispose()
 
@@ -84,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(billing.router)
     app.include_router(storage.router)
     app.include_router(checkout.router)
+    app.include_router(shop_api.router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> Response:

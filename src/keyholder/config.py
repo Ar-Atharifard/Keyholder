@@ -83,6 +83,9 @@ class Settings(BaseSettings):
     checkout_card_number: SecretStr = SecretStr("")
     checkout_card_owner: str = Field(default="", max_length=120)
     checkout_receiving_account: str = Field(default="bank", pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    checkout_shop_plans: dict[int, int] = Field(default_factory=dict)
+    checkout_shop_intro_percent: int = Field(default=30, ge=0, le=99)
+    checkout_shop_backend: str = Field(default="marzban-default", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     storage_enabled: bool = False
     storage_cleanup_enabled: bool = False
     storage_recovery_cleanup_enabled: bool = False
@@ -113,6 +116,16 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_checkout(self) -> "Settings":
         key = self.checkout_key.get_secret_value()
+        plans = self.checkout_shop_plans
+        if plans and (
+            not key
+            or not self.token_encryption_key.get_secret_value()
+            or any(
+                q not in {10, 15, 20, 30, 50, 70, 100} or not 100 <= p <= 10**12
+                for q, p in plans.items()
+            )
+        ):
+            raise ValueError("Configure valid fixed checkout plans and the checkout credential")
         if not key:
             return self
         card = self.checkout_card_number.get_secret_value()
@@ -121,10 +134,15 @@ class Settings(BaseSettings):
             len(key) < 32
             or key == self.admin_key.get_secret_value()
             or not self.checkout_bot_username
-            or self.checkout_price_toman_per_gib < 100
-            or not 1 <= len(quotas) <= 12
-            or len(set(quotas)) != len(quotas)
-            or any(not 1 <= quota <= 10_000 for quota in quotas)
+            or (
+                not plans
+                and (
+                    self.checkout_price_toman_per_gib < 100
+                    or not 1 <= len(quotas) <= 12
+                    or len(set(quotas)) != len(quotas)
+                    or any(not 1 <= quota <= 10_000 for quota in quotas)
+                )
+            )
             or not card.isascii()
             or not card.isdigit()
             or len(card) != 16

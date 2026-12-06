@@ -9,9 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
 
 from keyholder import admin_operations as operator
-from keyholder import billing, checkout
+from keyholder import billing, checkout, shop
 from keyholder.api.dependencies import DB, bearer
 from keyholder.billing_models import Payment
 from keyholder.checkout import (
@@ -22,7 +23,7 @@ from keyholder.checkout import (
     OrderIdentity,
     OrderInput,
 )
-from keyholder.checkout_models import CheckoutOrder
+from keyholder.checkout_models import CheckoutOrder, ShopOrder
 from keyholder.config import Settings
 from keyholder.db import begin_business_write
 from keyholder.models import now
@@ -167,6 +168,10 @@ def admin_checkout(operation: str, args: dict[str, Any]) -> Any:
     app = operator.APPLICATION.get()
     assert app is not None
     conf = checkout.settings(app)
+    if conf.checkout_shop_plans:
+        result = admin_shop(app, operation, args, conf)
+        if result is not None:
+            return result
     if operation == "checkout-approve-tap":
         return checkout.approve(app, OrderIdentity.model_validate(args))
     if operation == "checkout-approve":
@@ -184,20 +189,7 @@ def admin_checkout(operation: str, args: dict[str, Any]) -> Any:
             body = NoticeInput.model_validate(args)
             return checkout.notice_result(db, body.notice_id, "admin", body.sent)
         if operation == "checkout-list":
-            rows = db.scalars(
-                select(CheckoutOrder)
-                .join(Payment)
-                .where(
-                    or_(
-                        CheckoutOrder.status.in_(("review", "applying")),
-                        (CheckoutOrder.status == "awaiting")
-                        & (CheckoutOrder.expires_at > now() - checkout.REUSE_DELAY),
-                    )
-                )
-                .order_by(Payment.created_at.desc())
-                .limit(20)
-            ).all()
-            return [checkout.view(db, row, detail=True) for row in rows]
+            return legacy_orders(db)
         if operation == "checkout-cancel":
             invoice = OrderIdentity.model_validate(args)
             begin_business_write(db)
@@ -207,3 +199,69 @@ def admin_checkout(operation: str, args: dict[str, Any]) -> Any:
             row = billing.require(db, CheckoutOrder, str(UUID(args["order_id"])))
             return checkout.view(db, row, detail=True)
     raise ValueError("Invalid checkout operation")
+
+
+def legacy_orders(db: Session) -> list[dict[str, Any]]:
+    rows = db.scalars(
+        select(CheckoutOrder)
+        .join(Payment)
+        .where(
+            or_(
+                CheckoutOrder.status.in_(("review", "applying")),
+                (CheckoutOrder.status == "awaiting")
+                & (CheckoutOrder.expires_at > now() - checkout.REUSE_DELAY),
+            )
+        )
+        .order_by(Payment.created_at.desc())
+        .limit(20)
+    ).all()
+    return [checkout.view(db, row, detail=True) for row in rows]
+
+
+def admin_shop(app: Any, operation: str, args: dict[str, Any], conf: Settings) -> Any:
+    from keyholder.api.shop import promos
+
+    with app.state.sessions() as db:
+        if operation == "checkout-promos":
+            return promos(db, {k: v for k, v in args.items() if k != "backend_id"})
+        if operation in {"checkout-notices", "checkout-list"}:
+            query = select(ShopOrder).where(
+                ShopOrder.kind != "trial", ShopOrder.status.in_(("review", "applying"))
+            )
+            if operation == "checkout-notices":
+                query = query.where(
+                    ShopOrder.owner_notified_at.is_(None), ShopOrder.status == "review"
+                )
+            rows = db.scalars(query.order_by(ShopOrder.created_at).limit(20))
+            data = [shop.view(db, row, conf, owner=True) for row in rows]
+            if operation == "checkout-notices":
+                return [{"notice_id": row["id"], **row} for row in data] + checkout.notify_pending(
+                    db, "admin"
+                )
+            return data + legacy_orders(db)
+        identifier = args.get("notice_id" if operation == "checkout-notice-result" else "order_id")
+        if not identifier:
+            return None
+        row = db.get(ShopOrder, str(UUID(identifier)))
+        if not row:
+            return None
+        if operation == "checkout-notice-result":
+            if NoticeInput.model_validate(args).sent:
+                row.owner_notified_at = now()
+                db.commit()
+            return {"acknowledged": True}
+        if operation == "checkout-show":
+            return shop.view(db, row, conf, owner=True)
+        if operation == "checkout-cancel":
+            begin_business_write(db)
+            db.refresh(row)
+            if row.status != "review":
+                raise HTTPException(409, "Order is no longer awaiting review")
+            row.status, row.receipt = "cancelled", None
+            db.commit()
+            return shop.view(db, row, conf, owner=True)
+    if operation == "checkout-approve-tap":
+        return shop.fulfill(app, str(identifier))
+    if operation == "checkout-approve":
+        raise HTTPException(409, "Open the order in the management bot and tap Approve payment")
+    return None

@@ -732,6 +732,14 @@ async def panel_operation(operation: str, args: dict[str, Any]) -> Any:
             if not args.get("confirmed"):
                 raise OperatorError("Traffic reset requires --confirm; used traffic becomes zero.")
             return summary(await call("POST", path + "/reset"))
+        if operation == "shop-username-available":
+            response = await backend.request(
+                "GET",
+                path,
+                allow_missing=True,
+                headers={"Authorization": "Bearer " + backend.token},
+            )
+            return {"available": response.status_code == 404}
         if operation in {"user-create", "sale-activate"}:
             sale = operation == "sale-activate"
             if sale:
@@ -820,6 +828,8 @@ async def panel_operation(operation: str, args: dict[str, Any]) -> Any:
                 }
             if sale:
                 body.update(note=marker, status="active")
+                if "expires_at" in args:
+                    body["expire"] = args["expires_at"]
             created = await call("POST", "/api/user", body)
             if sale:
                 if (

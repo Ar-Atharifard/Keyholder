@@ -47,6 +47,7 @@ class OperationRequest(BaseModel):
         "sale-record",
         "sale-show",
         "sale-list",
+        "checkout-promos",
         "checkout-invite",
         "checkout-unlink",
         "checkout-list",
