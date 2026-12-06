@@ -105,22 +105,27 @@ async def subscription(
                 media_type="text/html",
                 headers=headers,
             )
-        if data.status != "active":
-            raise UpstreamUnavailable("Upstream user inactive")
         settings = request.app.state.settings
-        profiles = generate_profiles(
-            links, Policy.model_validate(policy), settings.allowed_cdn_networks
-        )
-        profiles = delivery_profiles(profiles, settings, account_key)
-        if not profiles:
-            raise ValueError("No compatible profiles")
         renderer = select_renderer(
             output,
             request.headers.get("user-agent", ""),
             socks_port=settings.xray_client_socks_port,
         )
-        if data.info is not None and isinstance(renderer, URIRenderer):
-            profiles.insert(0, information_profile(data.info, data.status))
+        if data.status in {"limited", "expired"}:
+            if data.info is None:
+                raise HTTPException(503, "Subscription information unavailable")
+            profiles = [information_profile(data.info, data.status)]
+        elif data.status == "active":
+            profiles = generate_profiles(
+                links, Policy.model_validate(policy), settings.allowed_cdn_networks
+            )
+            profiles = delivery_profiles(profiles, settings, account_key)
+            if not profiles:
+                raise ValueError("No compatible profiles")
+            if data.info is not None and isinstance(renderer, URIRenderer):
+                profiles.insert(0, information_profile(data.info, data.status))
+        else:
+            raise UpstreamUnavailable("Upstream user inactive")
         content = renderer.render(profiles)
     except UpstreamUnavailable:
         raise HTTPException(404, "Subscription unavailable") from None

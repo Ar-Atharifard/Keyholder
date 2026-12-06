@@ -30,6 +30,21 @@ jobs:
     env:
       KEYHOLDER_ADMIN_KEY: ci-synthetic-admin-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       KEYHOLDER_DATABASE_URL: sqlite:////tmp/keyholder-ci.db
+      TEST_POSTGRESQL_URL: postgresql://keyholder:synthetic-test@127.0.0.1:5432/keyholder
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: keyholder
+          POSTGRES_PASSWORD: synthetic-test
+          POSTGRES_DB: keyholder
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U keyholder -d keyholder"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

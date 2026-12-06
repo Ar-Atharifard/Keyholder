@@ -280,26 +280,11 @@ def referrals(
         query = query.where(Referral.introduced_at < until.astimezone(UTC))
     if since and until and since >= until:
         raise HTTPException(422, "Date range must be increasing")
-    # Qualification is based on confirmed funds, including refunds, rather than a cached flag.
-    from sqlalchemy import exists, func
-
-    refunds = (
-        select(func.coalesce(func.sum(Refund.amount_minor), 0))
-        .where(Refund.payment_id == Payment.id)
-        .correlate(Payment)
-        .scalar_subquery()
-    )
-    paid = exists(
-        select(Payment.id).where(
-            Payment.customer_id == Referral.customer_id,
-            Payment.status == "confirmed",
-            Payment.amount_minor > refunds,
-        )
-    )
+    gift = ledger.active_gift(Referral.id)
     if state == "eligible":
-        query = query.where(Referral.gift_id.is_(None), paid)
+        query = query.where(gift.is_(None), ledger.qualifying_payment(Referral.customer_id))
     elif state == "considered":
-        query = query.where(Referral.gift_id.is_not(None))
+        query = query.where(gift.is_not(None))
     return [
         ledger.referral_view(db, r)
         for r in db.scalars(
@@ -330,12 +315,13 @@ def gifts(
     for row in db.scalars(
         query.order_by(Gift.delivered_at.desc(), Gift.id).limit(limit).offset(offset)
     ):
+        gift = ledger.gift_view(db, row)
         result.append(
             {
-                **ledger.gift_view(row),
+                **gift,
                 "qualification_changed": any(
                     not ledger.qualifying(db, ledger.require(db, Referral, rid).customer_id)
-                    for rid in row.referral_ids
+                    for rid in gift["referral_ids"]
                 ),
             }
         )
@@ -349,9 +335,7 @@ def gift_reverse(identifier: str, body: ReasonInput, db: DB, key: Key) -> dict[s
         if row.reversed_at:
             raise HTTPException(409, "Gift already reversed")
         row.reversed_at = now()
-        for referral in db.scalars(select(Referral).where(Referral.gift_id == row.id)):
-            referral.gift_id = None
-        return ledger.gift_view(row)
+        return ledger.gift_view(db, row)
 
     return ledger.mutate(db, key, "gift.reverse", {"id": identifier, **body.model_dump()}, work)
 

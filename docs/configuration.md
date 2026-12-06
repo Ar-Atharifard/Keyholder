@@ -9,8 +9,27 @@ Set `KEYHOLDER_ADMIN_KEY` to a strong random secret. Administrative endpoints us
 Bearer authentication. Keep them on a trusted private interface. Panel credentials
 belong to the API process. Clients send account requests to the authenticated API.
 
-SQLite is the supported application database. Apply `alembic upgrade head` before
-starting an upgraded application. Back up the database and encryption key together.
+Use `KEYHOLDER_DATABASE_URL` for SQLite or PostgreSQL with psycopg. Compose
+takes the container URL from `KEYHOLDER_CONTAINER_DATABASE_URL`. Apply
+`alembic upgrade head` before starting an upgraded application. Back up the
+database and encryption key together.
+
+To transfer an existing SQLite deployment, pause writers and take a consistent
+SQLite backup using its backup API. If needed, upgrade a copy of that snapshot
+with the release's Alembic migrations. In the same release, point
+`KEYHOLDER_DATABASE_URL` at a dedicated PostgreSQL database, run
+`alembic upgrade head`, then run:
+
+```sh
+python -m keyholder.database_transfer /path/to/snapshot.sqlite3
+```
+
+Use a private environment file or exported variables for connection credentials.
+The transfer requires both schemas at revision `0007` and accepts a target
+containing only the seed backend. It checks SQLite integrity and foreign keys,
+copies and compares all rows in one PostgreSQL transaction, and prints table
+counts. Keep the original snapshot and encryption key privately. Once writes
+resume, reverting to the SQLite snapshot requires reconciling new writes.
 
 Receipt storage is an optional reusable billing feature; see [billing](billing.md).
 The subscription forwarding integration is documented under
@@ -48,7 +67,7 @@ Run from the checkout. Use `sudo` where Docker access requires it. For GitHub-bu
 images, load the verified archive and select that image in production configuration;
 start with `--no-build --pull never` instead. See [CI artifacts](ci.md).
 
-For schema changes, pause administrative writers, back up SQLite and its encryption
+For schema changes, pause administrative writers, back up the database and its encryption
 key, then build and migrate before starting the API:
 
 ```sh

@@ -37,8 +37,7 @@ class PurchaseInput(Input):
     purchased_at: datetime = Field(default_factory=now)
 
 
-class PaymentInput(Input):
-    customer_id: Identifier
+class BankPaymentInput(Input):
     amount: Amount
     currency: Literal["IRR"] = "IRR"
     unit: Literal["currency", "toman"] = "currency"
@@ -46,6 +45,10 @@ class PaymentInput(Input):
     reference: Annotated[str, Field(min_length=1, max_length=128)] | None = None
     notes: str = Field(default="", max_length=1000)
     received_at: datetime = Field(default_factory=now)
+
+
+class PaymentInput(BankPaymentInput):
+    customer_id: Identifier
 
 
 class ReasonInput(Input):

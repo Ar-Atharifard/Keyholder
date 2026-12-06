@@ -131,7 +131,7 @@ def test_backup_restore_rehearsal_preserves_complete_legacy_state(
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     assert after == before
     with sqlite3.connect(database) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0007",)
         assert db.execute("SELECT telegram,phone FROM customers").fetchall() == [
             (None, None),
             (None, None),
@@ -156,3 +156,35 @@ def test_financial_history_prevents_destructive_downgrade(
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT price_minor FROM purchases").fetchone() == (100,)
         assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
+
+
+def test_gift_membership_preserves_current_and_reversed_history(
+    migrated_database: tuple[Config, Path],
+) -> None:
+    config, database = migrated_database
+    command.upgrade(config, "0005")
+    with sqlite3.connect(database) as db:
+        db.executemany(
+            "INSERT INTO referral_gifts "
+            "(id,referrer_id,description,referral_ids,delivered_at,created_at,reversed_at) "
+            "VALUES (?, 'first', 'Gift', '[\"r\"]', '2026-10-01', '2026-10-01', ?)",
+            [("old", "2026-10-02"), ("current", None)],
+        )
+        db.execute(
+            "INSERT INTO customer_referrals "
+            "(id,customer_id,referrer_id,introduced_at,gift_id,created_at) "
+            "VALUES ('r','second','first','2026-10-01','current','2026-10-01')"
+        )
+    command.upgrade(config, "head")
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT gift_id,referral_id FROM gift_referrals ORDER BY gift_id"
+        ).fetchall() == [("current", "r"), ("old", "r")]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    command.downgrade(config, "0005")
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT gift_id FROM customer_referrals").fetchall() == [("current",)]
+        assert [
+            json.loads(row[0]) for row in db.execute("SELECT referral_ids FROM referral_gifts")
+        ] == [["r"], ["r"]]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

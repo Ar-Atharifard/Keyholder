@@ -10,13 +10,14 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from keyholder.billing import require, timestamp
 from keyholder.billing_models import Payment, Receipt, StorageReservation, StorageUsage
 from keyholder.config import Settings
+from keyholder.db import begin_business_write
 from keyholder.models import now
 from keyholder.object_storage import ObjectStorage
 
@@ -142,7 +143,7 @@ def reconcile(sessions: sessionmaker[Session], store: ObjectStorage | None) -> d
         store.inventory() if store else {"size_bytes": 0, "versions": [], "uploads": []}
     )
     with sessions() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+        begin_business_write(db)
         report(db, "receipts", inventory["size_bytes"])
         db.commit()
     return inventory
@@ -230,7 +231,7 @@ def cleanup(
     if execute:
         for item in candidates:
             with sessions() as db:
-                db.execute(text("BEGIN IMMEDIATE"))
+                begin_business_write(db)
                 row = require(db, Receipt, item["id"])
                 if row.keep:
                     raise HTTPException(409, "Receipt protection changed; preview cleanup again")
@@ -245,7 +246,7 @@ def cleanup(
             if any(v["key"] == object_key for v in remaining["versions"]):
                 raise HTTPException(503, "Receipt deletion not yet verified")
             with sessions() as db:
-                db.execute(text("BEGIN IMMEDIATE"))
+                begin_business_write(db)
                 row = require(db, Receipt, item["id"])
                 row.state, row.deleted_at, row.deletion_reason = "expired", now(), item["reason"]
                 reservation = db.get(StorageReservation, "receipt:" + row.id)
@@ -332,7 +333,7 @@ def upload(
                 raise HTTPException(507, "Receipt budget full; automatic cleanup is not enabled")
             cleanup(sessions, settings, store, execute=True, pressure=True, incoming=len(data))
         with sessions() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
+            begin_business_write(db)
             require(db, Payment, payment_id)
             reserve(db, settings, "receipt:" + identifier, "receipts", len(data))
             row = db.get(Receipt, identifier)
@@ -361,7 +362,7 @@ def upload(
                 raise ValueError("Stored receipt checksum differs")
             reconcile(sessions, store)
             with sessions() as db:
-                db.execute(text("BEGIN IMMEDIATE"))
+                begin_business_write(db)
                 row = require(db, Receipt, identifier)
                 row.version_id, row.state = version, "available"
                 db.delete(require(db, StorageReservation, "receipt:" + identifier))
@@ -412,7 +413,7 @@ def restore(
                 break
         if version is None:
             with sessions() as db:
-                db.execute(text("BEGIN IMMEDIATE"))
+                begin_business_write(db)
                 reserve(db, settings, reservation_id, "receipts", len(data))
                 db.commit()
             try:
@@ -430,7 +431,7 @@ def restore(
                 ) from None
             reconcile(sessions, store)
         with sessions() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
+            begin_business_write(db)
             row = require(db, Receipt, identifier)
             row.version_id, row.state = version, "available"
             reserved = db.get(StorageReservation, reservation_id)

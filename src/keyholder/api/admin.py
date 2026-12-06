@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from keyholder.api.dependencies import DB, admin
 from keyholder.backends.registry import backend_configs
+from keyholder.config import Settings
 from keyholder.models import ApplicationData, Backend, Customer, CustomerMapping, Registration, now
 from keyholder.schemas import (
     BackendView,
@@ -126,6 +127,31 @@ def token_result(request: Request, customer: Customer, token: str) -> TokenResul
     )
 
 
+def register_customer(body: CustomerCreate, settings: Settings, db: DB) -> tuple[Customer, str]:
+    token = generate_token()
+    customer = Customer(
+        name=body.name,
+        telegram=body.telegram,
+        phone=body.phone,
+        token_hash=hash_token(token),
+        token_encrypted=encrypt(settings, token),
+        policy=body.policy.model_dump(),
+    )
+    customer.mapping = CustomerMapping(
+        backend_id=body.backend_id, upstream_username=body.upstream_username
+    )
+    db.add(customer)
+    db.flush()
+    db.add(
+        Registration(
+            backend_id=body.backend_id,
+            upstream_username=body.upstream_username,
+            customer_id=customer.id,
+        )
+    )
+    return customer, token
+
+
 @router.post("/customers", response_model=TokenResult, status_code=201)
 def create(body: CustomerCreate, request: Request, db: DB) -> TokenResult:
     if not db.get(Backend, body.backend_id) or body.backend_id not in request.app.state.backends:
@@ -134,28 +160,8 @@ def create(body: CustomerCreate, request: Request, db: DB) -> TokenResult:
     if existing:
         customer = find(db, existing.customer_id)
         return retrieve_token(customer.id, request, db)
-    token = generate_token()
-    customer = Customer(
-        name=body.name,
-        telegram=body.telegram,
-        phone=body.phone,
-        token_hash=hash_token(token),
-        token_encrypted=encrypt(request.app.state.settings, token),
-        policy=body.policy.model_dump(),
-    )
-    customer.mapping = CustomerMapping(
-        backend_id=body.backend_id, upstream_username=body.upstream_username
-    )
-    db.add(customer)
     try:
-        db.flush()
-        db.add(
-            Registration(
-                backend_id=body.backend_id,
-                upstream_username=body.upstream_username,
-                customer_id=customer.id,
-            )
-        )
+        customer, token = register_customer(body, request.app.state.settings, db)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -200,8 +206,14 @@ def update(customer_id: str, body: CustomerUpdate, db: DB) -> Customer:
         raise HTTPException(409, "Revoked customers are terminal")
     if body.name is not None:
         customer.name = body.name
-    if "telegram" in body.model_fields_set:
+    if "telegram" in body.model_fields_set and customer.telegram != body.telegram:
+        from keyholder.checkout import open_order
+
+        if customer.telegram_verified_at is not None and open_order(db, customer.id):
+            raise HTTPException(409, "Resolve the open checkout before changing Telegram identity")
         customer.telegram = body.telegram
+        customer.telegram_verified_at = None
+        customer.checkout_message_id = None
     if "phone" in body.model_fields_set:
         customer.phone = body.phone
     if body.policy is not None:

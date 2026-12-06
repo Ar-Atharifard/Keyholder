@@ -13,6 +13,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from fastapi import FastAPI
 
+from keyholder.backends.base import UpstreamError
 from keyholder.config import Settings
 from keyholder.profile_types import DEFAULT_PROFILES, SUPPORTED_KINDS
 
@@ -104,6 +105,17 @@ def api(
                 raise OperatorError("API response exceeds the operator limit.")
             return data if raw else json.loads(data)
     except HTTPError as error:
+        if (
+            path == "/admin/operations"
+            and body
+            and str(body.get("operation", "")).startswith("sale-")
+        ):
+            try:
+                detail = json.loads(error.read(4096)).get("detail")
+            except (ValueError, AttributeError):
+                detail = None
+            if 400 <= error.code < 500 and isinstance(detail, str):
+                raise OperatorError(detail, status=error.code) from None
         raise OperatorError(
             f"API returned HTTP {error.code}; inspect the customer state.", status=error.code
         ) from None
@@ -122,6 +134,32 @@ def customers() -> list[dict[str, Any]]:
 def resolve(selector: str) -> dict[str, Any]:
     from uuid import UUID
 
+    app = APPLICATION.get()
+    if app is not None:
+        settings = operation_settings()
+        prefix = settings.public_base_url.rstrip("/") + "/s/"
+        if selector.startswith(prefix):
+            from sqlalchemy import select
+
+            from keyholder.models import Customer, CustomerMapping
+            from keyholder.security import hash_token, valid_token
+
+            token = selector.removeprefix(prefix).split("?", 1)[0]
+            if not valid_token(token):
+                raise OperatorError("No Keyholder registration for this customer selector.")
+            with app.state.sessions() as db:
+                identifier = db.scalar(
+                    select(Customer.id)
+                    .join(CustomerMapping, CustomerMapping.customer_id == Customer.id)
+                    .where(
+                        Customer.token_hash == hash_token(token),
+                        Customer.status != "revoked",
+                        CustomerMapping.backend_id == backend_id(),
+                    )
+                )
+            if identifier is None:
+                raise OperatorError("No Keyholder registration for this customer selector.")
+            return api("GET", "/admin/customers/" + identifier)  # type: ignore[no-any-return]
     try:
         identifier = str(UUID(selector))
     except ValueError:
@@ -206,6 +244,14 @@ def execute(operation: str, args: dict[str, Any]) -> Any:
 
 
 def _execute(operation: str, args: dict[str, Any]) -> Any:
+    if operation in {"sale-new", "sale-record", "sale-show", "sale-resume", "sale-list"}:
+        from keyholder.sales import execute_sale
+
+        return execute_sale(operation, args)
+    if operation.startswith("checkout-"):
+        from keyholder.api.checkout import admin_checkout
+
+        return admin_checkout(operation, args)
     if operation.startswith("billing-"):
         from keyholder.billing_operator import execute as billing_execute
 
@@ -226,36 +272,74 @@ def _execute(operation: str, args: dict[str, Any]) -> Any:
         "user-usage",
         "user-reset-usage",
     }:
-        return asyncio.run(panel_operation(operation, args))
+        try:
+            return asyncio.run(panel_operation(operation, args))
+        except (UpstreamError, PermissionError) as error:
+            raise OperatorError(
+                "Panel request failed or timed out. Check the user's state before retrying; "
+                "a change may already have been applied."
+            ) from error
     if operation == "doctor":
-        import sqlite3
+        from pathlib import Path
 
-        from sqlalchemy.engine import make_url
+        from sqlalchemy import func, make_url, select, text
 
+        from keyholder.db import make_database, read_sqlite
+        from keyholder.models import Customer, CustomerMapping, Registration
         from keyholder.vault import decrypt
 
         settings = operation_settings()
-        filename = make_url(settings.database_url).database
-        with sqlite3.connect("file:" + str(filename) + "?mode=ro", uri=True) as db:
-            integrity = db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-            foreign_keys = not db.execute("PRAGMA foreign_key_check").fetchall()
-            revision = db.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            rows = db.execute(
-                "SELECT c.token_encrypted,c.token_hash FROM registrations r "
-                "JOIN customers c ON c.id=r.customer_id "
-                "WHERE c.status!='revoked' AND r.backend_id=?",
-                (backend_id(),),
-            ).fetchall()
-            archived = db.execute(
-                "SELECT count(*) FROM customers c JOIN customer_mappings m ON m.customer_id=c.id "
-                "WHERE c.status='revoked' AND m.backend_id=?",
-                (backend_id(),),
-            ).fetchone()[0]
-            canonical = db.execute(
-                "SELECT upstream_username FROM registrations WHERE backend_id=?", (backend_id(),)
-            ).fetchall()
+        url = make_url(settings.database_url)
+        sqlite = url.get_backend_name() == "sqlite"
+        engine = (
+            read_sqlite(Path(url.database or ""))
+            if sqlite
+            else make_database(settings.database_url)[0]
+        )
+        try:
+            with engine.connect() as db:
+                if sqlite:
+                    integrity = db.exec_driver_sql("PRAGMA integrity_check").scalars().all() == [
+                        "ok"
+                    ]
+                    foreign_keys = db.exec_driver_sql("PRAGMA foreign_key_check").first() is None
+                else:
+                    db.exec_driver_sql("SET TRANSACTION READ ONLY")
+                    integrity = (
+                        None  # PostgreSQL physical checks are performed by database tooling.
+                    )
+                    foreign_keys = not db.scalar(
+                        text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_constraint
+                            WHERE connamespace = current_schema()::regnamespace
+                              AND contype = 'f' AND NOT convalidated
+                        )
+                    """)
+                    )
+                revision: str = db.execute(
+                    text("SELECT version_num FROM alembic_version")
+                ).scalar_one()
+                vault_rows = db.execute(
+                    select(Customer.token_encrypted, Customer.token_hash)
+                    .join(Registration, Customer.id == Registration.customer_id)
+                    .where(Customer.status != "revoked", Registration.backend_id == backend_id())
+                ).all()
+                archived = db.execute(
+                    select(func.count())
+                    .select_from(Customer)
+                    .join(CustomerMapping, Customer.id == CustomerMapping.customer_id)
+                    .where(Customer.status == "revoked", CustomerMapping.backend_id == backend_id())
+                ).scalar_one()
+                canonical = db.scalars(
+                    select(Registration.upstream_username).where(
+                        Registration.backend_id == backend_id()
+                    )
+                ).all()
+        finally:
+            engine.dispose()
         retrievable = 0
-        for encrypted, digest in rows:
+        for encrypted, digest in vault_rows:
             try:
                 decrypt(settings, encrypted, digest)
                 retrievable += 1
@@ -270,7 +354,7 @@ def _execute(operation: str, args: dict[str, Any]) -> Any:
             asyncio.run(panel_operation("users", {})) if selected.provider == "marzban" else None
         )
         names = {u["username"] for u in users} if users is not None else None
-        mapped = {r[0] for r in canonical}
+        mapped = set(canonical)
         return {
             "backend_id": backend_id(),
             "database_integrity": integrity,
@@ -283,10 +367,10 @@ def _execute(operation: str, args: dict[str, Any]) -> Any:
             "profile_source": settings.profile_source,
             "cdn_hosts": settings.allowed_cdn_hosts,
             "registration_inventory_matches": names == mapped if names is not None else None,
-            "healthy": integrity
+            "healthy": integrity is not False
             and foreign_keys
             and (names is None or names == mapped)
-            and retrievable == len(rows),
+            and retrievable == len(vault_rows),
         }
     if operation == "health":
         return api("GET", "/health")
@@ -648,19 +732,40 @@ async def panel_operation(operation: str, args: dict[str, Any]) -> Any:
             if not args.get("confirmed"):
                 raise OperatorError("Traffic reset requires --confirm; used traffic becomes zero.")
             return summary(await call("POST", path + "/reset"))
-        if operation == "user-create":
-            from keyholder.schemas import normalize_phone, normalize_telegram
+        if operation in {"user-create", "sale-activate"}:
+            sale = operation == "sale-activate"
+            if sale:
+                marker = "Keyholder sale " + args["sale_id"]
+                panel_user = await backend.request(
+                    "GET",
+                    path,
+                    allow_missing=True,
+                    headers={"Authorization": "Bearer " + backend.token},
+                )
+                if panel_user.status_code == 200:
+                    account = panel_user.json()
+                    if account.get("note") != marker:
+                        raise OperatorError(
+                            "Username already exists in Marzban. Review before resuming."
+                        )
+                    if account.get("status") != "active":
+                        raise OperatorError(
+                            "The sale account exists but Marzban reports it inactive."
+                        )
+                    return None
+            else:
+                from keyholder.schemas import normalize_phone, normalize_telegram
 
-            try:
-                telegram = normalize_telegram(args.get("telegram"))
-                phone = normalize_phone(args.get("phone"))
-            except ValueError as error:
-                raise OperatorError(str(error)) from None
-            for customer in customers():
-                if telegram is not None and customer.get("telegram") == telegram:
-                    raise OperatorError("Telegram is already registered.")
-                if phone is not None and customer.get("phone") == phone:
-                    raise OperatorError("Phone is already registered.")
+                try:
+                    telegram = normalize_telegram(args.get("telegram"))
+                    phone = normalize_phone(args.get("phone"))
+                except ValueError as error:
+                    raise OperatorError(str(error)) from None
+                for customer in customers():
+                    if telegram is not None and customer.get("telegram") == telegram:
+                        raise OperatorError("Telegram is already registered.")
+                    if phone is not None and customer.get("phone") == phone:
+                        raise OperatorError("Phone is already registered.")
             legacy = bool(args.get("protocols") or args.get("inbound_tags"))
             if legacy and args.get("inbounds") is not None:
                 raise OperatorError(
@@ -696,7 +801,7 @@ async def panel_operation(operation: str, args: dict[str, Any]) -> Any:
                 "username": name,
                 "proxies": {p: {} for p in protocols},
                 "inbounds": {},
-                "data_limit": int(args["quota_gb"] * 1024**3),
+                "data_limit": args["quota_bytes"] if sale else int(args["quota_gb"] * 1024**3),
                 "expire": int(time.time()) + args["days"] * 86400 if args["days"] else 0,
             }
             if chosen_tags:
@@ -713,7 +818,17 @@ async def panel_operation(operation: str, args: dict[str, Any]) -> Any:
                     protocol: [tag for tag in chosen_tags if protocols_by_tag[tag] == protocol]
                     for protocol in protocols
                 }
-            await call("POST", "/api/user", body)
+            if sale:
+                body.update(note=marker, status="active")
+            created = await call("POST", "/api/user", body)
+            if sale:
+                if (
+                    not isinstance(created, dict)
+                    or created.get("note") != marker
+                    or created.get("status") != "active"
+                ):
+                    raise OperatorError("Marzban did not confirm an active account for this sale.")
+                return None
             return api(
                 "POST",
                 "/admin/customers",
@@ -726,6 +841,32 @@ async def panel_operation(operation: str, args: dict[str, Any]) -> Any:
                 },
             )
         user = await call("GET", path)
+        if operation == "checkout-read":
+            return {
+                **summary(user),
+                "reset_strategy": user.get("data_limit_reset_strategy", "no_reset"),
+            }
+        if operation == "checkout-write":
+            from keyholder.checkout import PANEL_STATES
+
+            target, previous = args["plan"]["target"], args["plan"]["previous"]
+
+            def matches_plan(values: dict[str, int], account: dict[str, Any]) -> bool:
+                return all(account.get(key) == value for key, value in values.items())
+
+            if (
+                user.get("status") not in PANEL_STATES
+                or user.get("data_limit_reset_strategy", "no_reset") != "no_reset"
+            ):
+                return {"applied": False}
+            if matches_plan(target, user):
+                return {"applied": True}
+            if not matches_plan(previous, user):
+                return {"applied": False}
+            updated = await call("PUT", path, {**target, "status": "active"})
+            return {
+                "applied": matches_plan(target, updated) and updated.get("status") in PANEL_STATES
+            }
         if operation == "user-inbounds" and not args.get("protocol"):
             catalog = inbound_catalog(
                 user, await call("GET", "/api/inbounds"), await call("GET", "/api/hosts")

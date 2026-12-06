@@ -57,7 +57,7 @@ def test_metadata_and_usage_share_original_token(client: TestClient, format: str
         assert r.json()[0]["outbounds"][0]["settings"]["vnext"][0]["address"] != "127.0.0.1"
 
 
-def test_limited_account_can_view_information_but_not_configurations(client: TestClient) -> None:
+def test_limited_account_can_refresh_information_without_credentials(client: TestClient) -> None:
     app = cast(FastAPI, client.app)
     registered = create(client)
 
@@ -67,7 +67,9 @@ def test_limited_account_can_view_information_but_not_configurations(client: Tes
 
     app.state.backends = {"marzban-default": Backend()}
     url = "/s/" + str(registered["token"])
-    assert client.get(url).status_code == 404
+    subscription = client.get(url)
+    assert subscription.status_code == 200
+    assert UUID not in base64.b64decode(subscription.text).decode()
     r = client.get(url + "?format=info")
     assert r.status_code == 200 and "0.00 B" in r.text and "Expired" in r.text
     assert client.get("/s/invalid?format=info").status_code == 404
@@ -80,7 +82,81 @@ def test_limited_account_can_view_information_but_not_configurations(client: Tes
         headers={"Authorization": f"Bearer {ADMIN_KEY}"},
     )
     assert disabled.status_code == 200
+    assert client.get(url).status_code == 404
     assert client.get(url + "?format=info").status_code == 404
+
+
+@pytest.mark.parametrize("status", ["limited", "expired"])
+@pytest.mark.parametrize("format", ["uri", "xray"])
+def test_exhausted_account_refresh_and_renewal_keep_same_link(
+    client: TestClient, status: str, format: str
+) -> None:
+    from urllib.parse import unquote
+
+    app = cast(FastAPI, client.app)
+    registered = create(client)
+
+    class Backend:
+        state = "active"
+
+        async def subscription_details(self, username: str) -> SubscriptionData:
+            return SubscriptionData(
+                [LINK],
+                self.state,
+                SubscriptionInfo(0, 0, 8, 0)
+                if self.state == "active"
+                else SubscriptionInfo(0, 10, 8, 1 if status == "expired" else 0),
+            )
+
+    backend = Backend()
+    app.state.backends = {"marzban-default": backend}
+    url = "/s/" + str(registered["token"]) + "?format=" + format
+    backend.state = status
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["subscription-userinfo"].startswith("upload=0; download=10; total=8;")
+    decoded = (
+        unquote(base64.b64decode(response.text, validate=True).decode())
+        if format == "uri"
+        else response.text
+    )
+    assert UUID not in decoded and "192.0.2.1" not in decoded
+    assert "127.0.0.1" in decoded
+    assert ("QUOTA EXHAUSTED" if status == "limited" else "EXPIRED") in decoded
+    assert len(decoded.splitlines() if format == "uri" else response.json()) == 1
+    backend.state = "active"
+    renewed = client.get(url)
+    assert renewed.status_code == 200
+    content = base64.b64decode(renewed.text).decode() if format == "uri" else renewed.text
+    assert UUID in content and "192.0.2.1" in content
+
+
+@pytest.mark.parametrize("status", ["disabled", "on_hold", "unknown"])
+def test_other_inactive_states_do_not_become_readable_subscriptions(
+    client: TestClient, status: str
+) -> None:
+    app = cast(FastAPI, client.app)
+    registered = create(client)
+
+    class Backend:
+        async def subscription_details(self, username: str) -> SubscriptionData:
+            return SubscriptionData([LINK], status, SubscriptionInfo(0, 10, 8, 1))
+
+    app.state.backends = {"marzban-default": Backend()}
+    assert client.get("/s/" + str(registered["token"])).status_code == 404
+
+
+def test_exhausted_account_without_statistics_fails_closed(client: TestClient) -> None:
+    app = cast(FastAPI, client.app)
+    registered = create(client)
+
+    class Backend:
+        async def subscription_details(self, username: str) -> SubscriptionData:
+            return SubscriptionData([LINK], "limited")
+
+    app.state.backends = {"marzban-default": Backend()}
+    assert client.get("/s/" + str(registered["token"])).status_code == 503
 
 
 def test_unknown_usage_is_not_invented(client: TestClient) -> None:

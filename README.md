@@ -21,8 +21,8 @@ flowchart LR
     Dispatcher --> Admin[Admin API]
     Admin --> Core[Keyholder]
     Core --> Marzban[Marzban API]
-    Core --> SQLite[(SQLite)]
-    Alembic[Alembic] --> SQLite
+    Core --> DB[(PostgreSQL or SQLite)]
+    Alembic[Alembic] --> DB
     Customer[Subscription client] --> Delivery[Subscription endpoint]
     Customer -.-> Worker[Optional Cloudflare Worker]
     Worker -.-> Delivery
@@ -41,7 +41,7 @@ and the ledger. The optional Worker forwards subscription requests to Keyholder.
 - [Token recovery](docs/configuration.md) requires backing up the token encryption
   key with the database so existing URLs can still be retrieved after a restore.
 - [Runtime configuration](docs/configuration.md) uses a single application worker
-  with SQLite. The rate limiter is held in that worker's memory.
+  with PostgreSQL or SQLite. The rate limiter is held in that worker's memory.
 - [Billing](docs/billing.md) tracks purchases, payments, and gifts separately from
   the explicit operations that change a Marzban plan.
 - [Administrative operations](docs/api.md#administrative-operation-protocol-v1)

@@ -92,15 +92,23 @@ Example registration:
   at `127.0.0.1:1`; it is deliberately unusable, shows remaining/total traffic/time
   and must not be selected. Its failed delay result is expected.
 - **Xray:** `application/json`, array of individual client configs with remarks,
-  loopback SOCKS inbound and proxy outbound; no informational record. Explicit
+  loopback SOCKS inbound and proxy outbound. Active accounts have no informational record. Explicit
   `format=xray` or `Keyholder-Xray` User-Agent opts in; other apps are not guessed.
 - **Info:** `?format=info` is script-free HTML showing current usage, remaining time,
   allowance, status and UTC expiry. Limited/expired upstream accounts may view it;
   locally disabled/revoked tokens cannot. Missing statistics returns 503. No proxy
   credentials or external assets; restrictive CSP and no caching/referrers.
 
-Only active local/upstream accounts receive configurations. Invalid/malformed or
-unsupported profiles are omitted; no compatible output returns 503. XHTTP `extra`
+Expired or quota-limited upstream accounts can still refresh the same subscription:
+URI and Xray formats return HTTP 200 with usage metadata and one unusable information
+record, containing no upstream credentials or server addresses. It shows `EXPIRED`
+or `QUOTA EXHAUSTED`. Renewal restores normal profiles on the next refresh. Missing
+statistics returns 503; upstream-disabled or other inactive states remain unavailable.
+Local disable/revoke always blocks delivery. Marzban continues to enforce quota and
+expiry for previously downloaded configurations.
+
+Only active local/upstream accounts receive connection profiles. Invalid/malformed
+or unsupported profiles are omitted; no compatible output returns 503. XHTTP `extra`
 is stripped from URI/JSON transport output, not unrelated fields. Certificate
 verification remains enabled; upstream ECH is ignored and trusted native ECH is
 controlled by [configuration](configuration.md). Delivery never edits inbounds.
@@ -116,7 +124,7 @@ retrieves the same URL with `format=info` privately.
 | Status | Meaning |
 |---|---|
 | 401 | Missing/incorrect admin key |
-| 404 | Missing customer or unknown/disabled/revoked subscription; inactive upstream |
+| 404 | Missing customer or unknown/disabled/revoked subscription; other inactive upstream states |
 | 409 | Revoked identity, mapping/contact conflict, backend mismatch or legacy token |
 | 422 | Invalid input/format or unknown backend |
 | 429 | Rate limit; `Retry-After: 60` |
@@ -187,3 +195,11 @@ Clients must inspect state after an uncertain mutation response before retrying.
 This additive endpoint preserves the existing `/admin/customers` and subscription
 contracts. It is available from core 0.3.0. Record the source commit and exact image/package
 identity when deploying.
+
+The sale operations are `sale-new`, `sale-record`, `sale-list`, `sale-show` and
+`sale-resume`. The first two require `confirmed: true` and a UUID `key` which
+becomes the sale ID. Reusing that key with different terms is a conflict.
+`sale-show` and `sale-resume` take the sale ID as `args.id`. Pending activation
+still returns a successful financial result with status `activation_pending`
+and the sale ID. Treat the response from new/resume as private because successful
+delivery can include the subscription URL. See the [sale guide](billing.md#sell-a-new-subscription).

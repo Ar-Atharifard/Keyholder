@@ -69,6 +69,7 @@ Index(
     Payment.reference,
     unique=True,
     sqlite_where=text("reference IS NOT NULL AND status != 'void'"),
+    postgresql_where=text("reference IS NOT NULL AND status != 'void'"),
 )
 
 
@@ -98,7 +99,6 @@ class Gift(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identity)
     referrer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
     description: Mapped[str] = mapped_column(String(1000))
-    referral_ids: Mapped[list[str]] = mapped_column(JSON)
     delivered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -111,8 +111,16 @@ class Referral(Base):
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), unique=True)
     referrer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
     introduced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-    gift_id: Mapped[str | None] = mapped_column(ForeignKey("referral_gifts.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class GiftReferral(Base):
+    __tablename__ = "gift_referrals"
+    gift_id: Mapped[str] = mapped_column(ForeignKey("referral_gifts.id"), primary_key=True)
+    referral_id: Mapped[str] = mapped_column(
+        ForeignKey("customer_referrals.id"), primary_key=True, index=True
+    )
+    position: Mapped[int]
 
 
 class BillingAction(Base):
