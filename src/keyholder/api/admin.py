@@ -206,8 +206,14 @@ def update(customer_id: str, body: CustomerUpdate, db: DB) -> Customer:
         raise HTTPException(409, "Revoked customers are terminal")
     if body.name is not None:
         customer.name = body.name
-    if "telegram" in body.model_fields_set:
+    if "telegram" in body.model_fields_set and customer.telegram != body.telegram:
+        from keyholder.checkout import open_order
+
+        if customer.telegram_verified_at is not None and open_order(db, customer.id):
+            raise HTTPException(409, "Resolve the open checkout before changing Telegram identity")
         customer.telegram = body.telegram
+        customer.telegram_verified_at = None
+        customer.checkout_message_id = None
     if "phone" in body.model_fields_set:
         customer.phone = body.phone
     if body.policy is not None:

@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from keyholder.db import make_database, read_sqlite
 from keyholder.models import Base
 
-REVISION = "0006"
+REVISION = "0007"
 BATCH_SIZE = 500
 SEED_BACKEND = {"id": "marzban-default", "provider": "marzban", "config_ref": "default"}
 

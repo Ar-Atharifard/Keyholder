@@ -2,7 +2,17 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, String, func, text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -30,6 +40,9 @@ class Customer(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     name: Mapped[str] = mapped_column(String(200))
     telegram: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    telegram_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    checkout_language: Mapped[str | None] = mapped_column(String(2))
+    checkout_message_id: Mapped[int | None] = mapped_column(BigInteger)
     phone: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="active")
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
@@ -84,3 +97,4 @@ class Registration(Base):
 
 # Register the private ledger on the same metadata for migrations and recovery.
 from keyholder import billing_models as billing_models  # noqa: E402
+from keyholder import checkout_models as checkout_models  # noqa: E402

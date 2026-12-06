@@ -248,9 +248,15 @@ def create_payment(db: Session, values: dict[str, Any]) -> dict[str, Any]:
 
 
 def payment_action(
-    db: Session, identifier: str, action: str, values: dict[str, Any]
+    db: Session, identifier: str, action: str, values: dict[str, Any], *, checkout: bool = False
 ) -> dict[str, Any]:
     row = require(db, Payment, identifier)
+    if not checkout:
+        from keyholder.checkout_models import CheckoutOrder
+
+        order = db.get(CheckoutOrder, identifier)
+        if order is not None and order.status not in {"applied", "cancelled"}:
+            raise HTTPException(409, "Use checkout to resolve this payment")
     if action == "confirm":
         if row.status != "pending":
             raise HTTPException(409, "Only pending payments can be confirmed")

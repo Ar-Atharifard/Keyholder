@@ -25,7 +25,7 @@ python -m keyholder.database_transfer /path/to/snapshot.sqlite3
 ```
 
 Use a private environment file or exported variables for connection credentials.
-The transfer requires both schemas at revision `0006` and accepts a target
+The transfer requires both schemas at revision `0007` and accepts a target
 containing only the seed backend. It checks SQLite integrity and foreign keys,
 copies and compares all rows in one PostgreSQL transaction, and prints table
 counts. Keep the original snapshot and encryption key privately. Once writes

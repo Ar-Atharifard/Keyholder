@@ -187,3 +187,49 @@ Capture the database, token encryption key and available encrypted receipt objec
 as one consistent recovery point. Use the storage API reservations to coordinate
 receipt changes with external backup capture. Client packages and operational
 recovery implementation have separate releases.
+
+## Customer Telegram checkout
+
+The owner registers or attaches the account in the usual way and issues a
+one-use, 30-minute invite with `keyholder checkout invite CUSTOMER` or
+`/checkout invite CUSTOMER`. Customers keep their subscription URL as their
+private account reference. Manual registration and payments remain available.
+
+English and Persian screens share one editable Telegram message. Customers can
+go back, copy the card and amount, or check their order status. The price and
+quota are for 30 days. When the customer chooses card transfer, Keyholder
+assigns and displays an exact amount in toman and rial. The assigned amount is
+below the quoted price by up to 999 toman and at most 1%.
+
+An invoice is payable for one hour. The amount is reserved for that receiving
+account across all quota prices until 24 hours after expiry, including approved
+and cancelled invoices. Existing invoices keep their amount. When a price band
+has no free amount, checkout declines to issue an invoice. The receiving
+account alias must continue to identify the same payout card while its invoices
+can be paid or reconciled.
+
+The owner receives the exact amount, receiving account, and payment window in
+the private management bot. The customer can tap **I transferred** to flag the
+invoice for review. Match one incoming transfer against the displayed details
+in the bank history, then tap **Approve payment**. The approval button expires
+before the amount can be reused. Keyholder records the owner confirmation and
+its time. Use `keyholder checkout approve` for explicit bank details when
+reconciling an older invoice manually.
+
+Amount matching identifies an invoice. It cannot establish who sent the money.
+If more than one transfer matches, if an unrelated transfer may match, or if
+the amount or timestamp falls outside the invoice terms, review it manually.
+Use the stored order and the bank transaction details to reconcile late or
+cancelled invoices privately. Record the bank reference for manual reconciliation.
+
+An approval records the exact verified amount and applies one renewal. For an
+active plan, unused quota carries over and expiry is at least 30 days from
+approval. An expired plan starts with the purchased allowance. A retry uses the
+same bank details and absolute Marzban target. The customer's screen shows
+success once the panel confirms. Disabled, unlimited, and scheduled-reset
+accounts require manual handling.
+
+Store checkout prices, card details, and a distinct `KEYHOLDER_CHECKOUT_KEY` in
+private Core configuration. The customer bot uses that key on loopback.
+Set `KEYHOLDER_MANAGEMENT_CHECKOUT=true` for owner notices and use a separate
+customer Telegram token. Keep capturing the financial database offsite.

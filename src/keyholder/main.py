@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from starlette.exceptions import HTTPException
 
-from keyholder.api import admin, billing, operations, public, storage
+from keyholder.api import admin, billing, checkout, operations, public, storage
 from keyholder.backends.registry import backend_configs, build_backends
 from keyholder.config import Settings
 from keyholder.db import make_database
@@ -83,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(operations.router)
     app.include_router(billing.router)
     app.include_router(storage.router)
+    app.include_router(checkout.router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> Response:
@@ -108,6 +109,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             bucket = "subscription:" + digest
         elif path == "/admin" or path.startswith("/admin/"):
             bucket = "admin:" + peer
+        elif request.url.path.startswith("/checkout/"):
+            bucket = "checkout:" + peer
         else:
             bucket = "public:" + peer
         if not app.state.limiter.allow(bucket):

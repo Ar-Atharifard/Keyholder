@@ -76,6 +76,13 @@ class Settings(BaseSettings):
     upstream_max_keepalive_connections: int = Field(default=10, ge=0, le=10000)
     upstream_keepalive_expiry: float = Field(default=5, ge=0.1, le=300)
     sqlite_busy_timeout: float = Field(default=5, ge=0.1, le=60)
+    checkout_key: SecretStr = SecretStr("")
+    checkout_bot_username: str = Field(default="", pattern=r"^(?:[A-Za-z0-9_]{5,32})?$")
+    checkout_price_toman_per_gib: int = Field(default=0, ge=0, le=1_000_000_000)
+    checkout_quota_gib: tuple[int, ...] = ()
+    checkout_card_number: SecretStr = SecretStr("")
+    checkout_card_owner: str = Field(default="", max_length=120)
+    checkout_receiving_account: str = Field(default="bank", pattern=r"^[A-Za-z0-9_-]{1,64}$")
     storage_enabled: bool = False
     storage_cleanup_enabled: bool = False
     storage_recovery_cleanup_enabled: bool = False
@@ -101,6 +108,29 @@ class Settings(BaseSettings):
     def validate_connection_limits(self) -> "Settings":
         if self.upstream_max_keepalive_connections > self.upstream_max_connections:
             raise ValueError("Keepalive connections cannot exceed total connections")
+        return self
+
+    @model_validator(mode="after")
+    def validate_checkout(self) -> "Settings":
+        key = self.checkout_key.get_secret_value()
+        if not key:
+            return self
+        card = self.checkout_card_number.get_secret_value()
+        quotas = self.checkout_quota_gib
+        if (
+            len(key) < 32
+            or key == self.admin_key.get_secret_value()
+            or not self.checkout_bot_username
+            or self.checkout_price_toman_per_gib < 100
+            or not 1 <= len(quotas) <= 12
+            or len(set(quotas)) != len(quotas)
+            or any(not 1 <= quota <= 10_000 for quota in quotas)
+            or not card.isascii()
+            or not card.isdigit()
+            or len(card) != 16
+            or not self.checkout_card_owner.strip()
+        ):
+            raise ValueError("Complete checkout configuration is required")
         return self
 
     @model_validator(mode="after")

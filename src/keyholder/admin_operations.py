@@ -134,6 +134,32 @@ def customers() -> list[dict[str, Any]]:
 def resolve(selector: str) -> dict[str, Any]:
     from uuid import UUID
 
+    app = APPLICATION.get()
+    if app is not None:
+        settings = operation_settings()
+        prefix = settings.public_base_url.rstrip("/") + "/s/"
+        if selector.startswith(prefix):
+            from sqlalchemy import select
+
+            from keyholder.models import Customer, CustomerMapping
+            from keyholder.security import hash_token, valid_token
+
+            token = selector.removeprefix(prefix).split("?", 1)[0]
+            if not valid_token(token):
+                raise OperatorError("No Keyholder registration for this customer selector.")
+            with app.state.sessions() as db:
+                identifier = db.scalar(
+                    select(Customer.id)
+                    .join(CustomerMapping, CustomerMapping.customer_id == Customer.id)
+                    .where(
+                        Customer.token_hash == hash_token(token),
+                        Customer.status != "revoked",
+                        CustomerMapping.backend_id == backend_id(),
+                    )
+                )
+            if identifier is None:
+                raise OperatorError("No Keyholder registration for this customer selector.")
+            return api("GET", "/admin/customers/" + identifier)  # type: ignore[no-any-return]
     try:
         identifier = str(UUID(selector))
     except ValueError:
@@ -222,6 +248,10 @@ def _execute(operation: str, args: dict[str, Any]) -> Any:
         from keyholder.sales import execute_sale
 
         return execute_sale(operation, args)
+    if operation.startswith("checkout-"):
+        from keyholder.api.checkout import admin_checkout
+
+        return admin_checkout(operation, args)
     if operation.startswith("billing-"):
         from keyholder.billing_operator import execute as billing_execute
 
@@ -811,6 +841,32 @@ async def panel_operation(operation: str, args: dict[str, Any]) -> Any:
                 },
             )
         user = await call("GET", path)
+        if operation == "checkout-read":
+            return {
+                **summary(user),
+                "reset_strategy": user.get("data_limit_reset_strategy", "no_reset"),
+            }
+        if operation == "checkout-write":
+            from keyholder.checkout import PANEL_STATES
+
+            target, previous = args["plan"]["target"], args["plan"]["previous"]
+
+            def matches_plan(values: dict[str, int], account: dict[str, Any]) -> bool:
+                return all(account.get(key) == value for key, value in values.items())
+
+            if (
+                user.get("status") not in PANEL_STATES
+                or user.get("data_limit_reset_strategy", "no_reset") != "no_reset"
+            ):
+                return {"applied": False}
+            if matches_plan(target, user):
+                return {"applied": True}
+            if not matches_plan(previous, user):
+                return {"applied": False}
+            updated = await call("PUT", path, {**target, "status": "active"})
+            return {
+                "applied": matches_plan(target, updated) and updated.get("status") in PANEL_STATES
+            }
         if operation == "user-inbounds" and not args.get("protocol"):
             catalog = inbound_catalog(
                 user, await call("GET", "/api/inbounds"), await call("GET", "/api/hosts")
