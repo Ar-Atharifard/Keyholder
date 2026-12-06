@@ -188,76 +188,41 @@ as one consistent recovery point. Use the storage API reservations to coordinate
 receipt changes with external backup capture. Client packages and operational
 recovery implementation have separate releases.
 
-## Customer Telegram checkout
+## Telegram self-service checkout
 
-The owner registers or attaches the account in the usual way and issues a
-one-use, 30-minute invite with `keyholder checkout invite CUSTOMER` or
-`/checkout invite CUSTOMER`. Customers keep their subscription URL as their
-private account reference. Manual registration and payments remain available.
+1. The customer picks English or Persian, joins the channel, and chooses a
+   30-day plan. A new service gets a username with a checked five-digit suffix.
+   An existing service keeps its subscription URL.
+2. Keyholder shows the price and discounts, then the amount in toman and rial,
+   the receiving card, and its holder. The customer sends receipt text or an
+   image under 3 MB. A transfer can still be submitted for review after expiry
+   if an earlier order is available.
+3. The owner matches a distinct incoming bank transfer and taps **Approve
+   payment** in the management bot. Approval records the payment and starts
+   delivery. A paid service account is created only after approval. Keyholder
+   retries temporary delivery failures and updates the customer when ready.
 
-English and Persian screens share one editable Telegram message. Customers can
-go back, copy the card and amount, or check their order status. The price and
-quota are for 30 days. When the customer chooses card transfer, Keyholder
-assigns and displays an exact amount in toman and rial. The assigned amount is
-below the quoted price by up to 999 toman and at most 1%.
+A Telegram numeric ID can own multiple services. Existing accounts can be
+linked with an owner-issued invitation. Renewals carry over unused quota on
+active plans and set expiry to at least 30 days from approval. A free trial
+provides 1 GB for 24 hours, once per Telegram account.
 
-An invoice is payable for one hour. The amount is reserved for that receiving
-account across all quota prices until 24 hours after expiry, including approved
-and cancelled invoices. Existing invoices keep their amount. When a price band
-has no free amount, checkout declines to issue an invoice. The receiving
-account alias must continue to identify the same payout card while its invoices
-can be paid or reconciled.
+The first new paid service gets 30% off by default. A percentage code applies
+to the discounted subtotal. The referral wallet tracks 10% of referred
+customers' confirmed bank payments after refunds. Wallet spending is pending.
 
-The owner receives the exact amount, receiving account, and payment window in
-the private management bot. The customer can tap **I transferred** to flag the
-invoice for review. Match one incoming transfer against the displayed details
-in the bank history, then tap **Approve payment**. The approval button expires
-before the amount can be reused. Keyholder records the owner confirmation and
-its time. Use `keyholder checkout approve` for explicit bank details when
-reconciling an older invoice manually.
+Receipt images are relayed through Telegram. The order keeps a fingerprint
+to catch exact resubmissions. Match the transfer in bank history before
+approving, since different proofs can refer to the same deposit.
 
-Amount matching identifies an invoice. It cannot establish who sent the money.
-If more than one transfer matches, if an unrelated transfer may match, or if
-the amount or timestamp falls outside the invoice terms, review it manually.
-Use the stored order and the bank transaction details to reconcile late or
-cancelled invoices privately. Record the bank reference for manual reconciliation.
+[Owner commands](https://github.com/Ar-Atharifard/Keyholder-Admin/blob/master/README.md#telegram-customer-checkout)
+· [Rollout and configuration](https://github.com/Ar-Atharifard/Keyholder-Infra/blob/master/docs/billing.md#customer-telegram-service)
 
-An approval records the exact verified amount and applies one renewal. For an
-active plan, unused quota carries over and expiry is at least 30 days from
-approval. An expired plan starts with the purchased allowance. A retry uses the
-same bank details and absolute Marzban target. The customer's screen shows
-success once the panel confirms. Disabled, unlimited, and scheduled-reset
-accounts require manual handling.
+### Linked-account exact-amount checkout
 
-Store checkout prices, card details, and a distinct `KEYHOLDER_CHECKOUT_KEY` in
-private Core configuration. The customer bot uses that key on loopback.
-Set `KEYHOLDER_MANAGEMENT_CHECKOUT=true` for owner notices and use a separate
-customer Telegram token. Keep capturing the financial database offsite.
-
-## Self-service Telegram shop
-
-Set `KEYHOLDER_CHECKOUT_SHOP_PLANS` to offer fixed 30-day plans, for example
-`{"10":80000}` for 10 GB at 80,000 toman. Add approved prices for 15, 20, 30,
-50, 70, and 100 GB to make those plans available. New customers can buy with
-their Telegram numeric ID and a chosen service username. Existing customers can
-link their previous subscriptions with an owner-issued invitation.
-
-Each customer can own several subscriptions. Keyholder reserves a generated
-username and stores a quote before sending bank details. It creates a paid
-service account and ledger entries only after the owner verifies the transfer.
-Renewals preserve the subscription URL and add purchased quota to any usable
-remaining quota. A 1 GB, 24-hour trial is available once per Telegram account.
-
-The introductory discount defaults to 30% on the first new paid service.
-Additional percentage codes apply to the discounted subtotal. Use
-`checkout promo CODE PERCENT`, `checkout promos`, and
-`checkout promo-disable CODE` in the CLI or Telegram management bot.
-Referral balances count 10% of each referred customer's net confirmed bank
-payment, after refunds. The wallet screen displays accrued credit.
-
-Customers submit receipt text, a Telegram photo, or a PNG/JPEG under 3 MB. A
-photo is relayed to the private owner chat through Telegram. The order stores a
-receipt fingerprint to prevent exact resubmissions. Match each approval to a
-distinct credited bank transfer, since separate receipts can depict the same
-deposit. A retry of an approved order resumes delivery without taking payment
-again. The shop does not archive receipt images in B2.
+Without a fixed plan catalog, checkout uses owner-issued invitations and
+renewals priced per GB. It assigns a transfer amount up to 999 toman and 1%
+below the quote. The amount is reserved for that receiving account until 24
+hours after the one-hour payment window ends. Customers can tap **I transferred**.
+Owners match the credited amount and time before approving. Use
+`keyholder checkout approve --help` for manual bank reconciliation.
