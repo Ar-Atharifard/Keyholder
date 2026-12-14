@@ -67,7 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.backends = build_backends(settings, client)
                 retry_task = (
                     asyncio.create_task(shop.retry_deliveries(app))
-                    if settings.checkout_shop_plans
+                    if settings.checkout_key.get_secret_value()
                     else None
                 )
                 try:
@@ -124,11 +124,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             bucket = "subscription:" + digest
         elif path == "/admin" or path.startswith("/admin/"):
             bucket = "admin:" + peer
-        elif request.url.path.startswith("/checkout/"):
+        elif path.startswith("/checkout/shop/"):
+            bucket = None  # The private shop applies its limit after authenticating the bot.
+        elif path.startswith("/checkout/"):
             bucket = "checkout:" + peer
         else:
             bucket = "public:" + peer
-        if not app.state.limiter.allow(bucket):
+        if bucket is not None and not app.state.limiter.allow(bucket):
             response: Response = JSONResponse(
                 {"detail": "Rate limit exceeded"}, status_code=429, headers={"Retry-After": "60"}
             )

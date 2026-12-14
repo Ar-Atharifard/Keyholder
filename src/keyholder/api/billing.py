@@ -205,6 +205,7 @@ def payment_allocations(
 def allocation_reverse(identifier: str, body: ReasonInput, db: DB, key: Key) -> dict[str, Any]:
     def work() -> dict[str, Any]:
         row = ledger.require(db, Allocation, identifier)
+        ledger.require_editable_payment(db, row.payment_id)
         if row.reversed_at:
             raise HTTPException(409, "Allocation already reversed")
         row.reversed_at = now()

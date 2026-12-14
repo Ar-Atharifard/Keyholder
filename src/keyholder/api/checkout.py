@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+from datetime import timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -104,6 +105,8 @@ def create(body: OrderInput, request: Request, db: DB) -> dict[str, Any]:
     conf = checkout.settings(request.app)
     if conf.checkout_shop_plans:
         raise HTTPException(409, "Use the self-service shop for new orders")
+    if not conf.checkout_price_toman_per_gib:
+        raise HTTPException(409, "New checkout orders are paused")
     expected = checkout.check_offer(request.app, db, body)
     order = checkout.create(db, body, conf, expected)
     return present_payment(order, conf)
@@ -170,10 +173,9 @@ def admin_checkout(operation: str, args: dict[str, Any]) -> Any:
     app = operator.APPLICATION.get()
     assert app is not None
     conf = checkout.settings(app)
-    if conf.checkout_shop_plans:
-        result = admin_shop(app, operation, args, conf)
-        if result is not None:
-            return result
+    result = admin_shop(app, operation, args, conf)
+    if result is not None:
+        return result
     if operation == "checkout-approve-tap":
         return checkout.approve(app, OrderIdentity.model_validate(args))
     if operation == "checkout-approve":
@@ -185,13 +187,9 @@ def admin_checkout(operation: str, args: dict[str, Any]) -> Any:
                 return checkout.unlink(db, customer_id)
             return checkout.issue_invite(db, customer_id, conf)
     with app.state.sessions() as db:
-        if operation == "checkout-notices":
-            return checkout.notify_pending(db, "admin")
         if operation == "checkout-notice-result":
             body = NoticeInput.model_validate(args)
             return checkout.notice_result(db, body.notice_id, "admin", body.sent)
-        if operation == "checkout-list":
-            return legacy_orders(db)
         if operation == "checkout-cancel":
             invoice = OrderIdentity.model_validate(args)
             begin_business_write(db)
@@ -232,7 +230,12 @@ def admin_shop(app: Any, operation: str, args: dict[str, Any], conf: Settings) -
             )
             if operation == "checkout-notices":
                 query = query.where(
-                    ShopOrder.owner_notified_at.is_(None), ShopOrder.status == "review"
+                    ShopOrder.owner_notified_at.is_(None),
+                    ShopOrder.status == "review",
+                    or_(
+                        ShopOrder.owner_notice_retry_at.is_(None),
+                        ShopOrder.owner_notice_retry_at <= now(),
+                    ),
                 )
             rows = db.scalars(query.order_by(ShopOrder.created_at).limit(20))
             data = [shop.view(db, row, conf, owner=True) for row in rows]
@@ -250,7 +253,9 @@ def admin_shop(app: Any, operation: str, args: dict[str, Any], conf: Settings) -
         if operation == "checkout-notice-result":
             if NoticeInput.model_validate(args).sent:
                 row.owner_notified_at = now()
-                db.commit()
+            else:
+                row.owner_notice_retry_at = now() + timedelta(minutes=2)
+            db.commit()
             return {"acknowledged": True}
         if operation == "checkout-show":
             return shop.view(db, row, conf, owner=True)

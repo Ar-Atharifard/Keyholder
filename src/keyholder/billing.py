@@ -247,16 +247,24 @@ def create_payment(db: Session, values: dict[str, Any]) -> dict[str, Any]:
     return payment_view(db, row)
 
 
+def require_editable_payment(db: Session, identifier: str) -> None:
+    from keyholder.checkout_models import CheckoutOrder, ShopOrder
+
+    order = db.get(CheckoutOrder, identifier)
+    if (order is not None and order.status not in {"applied", "cancelled"}) or db.scalar(
+        select(ShopOrder.id).where(
+            ShopOrder.payment_id == identifier, ShopOrder.status == "applying"
+        )
+    ):
+        raise HTTPException(409, "Use checkout to resolve this payment")
+
+
 def payment_action(
     db: Session, identifier: str, action: str, values: dict[str, Any], *, checkout: bool = False
 ) -> dict[str, Any]:
     row = require(db, Payment, identifier)
     if not checkout:
-        from keyholder.checkout_models import CheckoutOrder
-
-        order = db.get(CheckoutOrder, identifier)
-        if order is not None and order.status not in {"applied", "cancelled"}:
-            raise HTTPException(409, "Use checkout to resolve this payment")
+        require_editable_payment(db, identifier)
     if action == "confirm":
         if row.status != "pending":
             raise HTTPException(409, "Only pending payments can be confirmed")

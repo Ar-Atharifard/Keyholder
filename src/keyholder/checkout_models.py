@@ -115,3 +115,5 @@ class ShopOrder(Base):
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     owner_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     customer_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    owner_notice_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    customer_notice_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

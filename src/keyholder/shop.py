@@ -48,13 +48,6 @@ class Proof(checkout.Actor):
     file_size: int | None = Field(default=None, gt=0, lt=3_000_000)
 
 
-def settings(app: FastAPI) -> Settings:
-    conf = checkout.settings(app)
-    if not conf.checkout_shop_plans:
-        raise HTTPException(404, "Self-service shop is unavailable")
-    return conf
-
-
 def start(db: Session, body: Start) -> None:
     begin_business_write(db)
     account = db.get(ShopAccount, body.telegram_id)
@@ -254,7 +247,9 @@ def panel_call(app: FastAPI, operation: str, backend: str, username: str, **args
 
 
 def reserve(app: FastAPI, db: Session, body: Offer) -> ShopOrder:
-    conf = settings(app)
+    conf = checkout.settings(app)
+    if not conf.checkout_shop_plans:
+        raise HTTPException(409, "New shop orders are paused")
     billing.require(db, ShopAccount, body.telegram_id)
     if existing := current(db, body.telegram_id):
         return existing
@@ -464,7 +459,7 @@ def record(db: Session, row: ShopOrder, conf: Settings) -> None:
 
 
 def fulfill(app: FastAPI, identifier: str, *, trial_actor: str | None = None) -> dict[str, Any]:
-    conf = settings(app)
+    conf = checkout.settings(app)
     sessions = app.state.sessions
     with checkout.APPLY_LOCK:
         with sessions() as db:
@@ -478,24 +473,23 @@ def fulfill(app: FastAPI, identifier: str, *, trial_actor: str | None = None) ->
                 required = "draft" if trial else "review"
                 if status(row) != required:
                     raise HTTPException(409, "Order is unavailable for approval")
-                if row.reserved_username:
-                    backend, username = row.backend_id, row.reserved_username
-                    db.rollback()
-                    try:
-                        available = panel_call(app, "shop-username-available", backend, username)[
-                            "available"
-                        ]
-                    except PANEL_ERRORS:
-                        raise HTTPException(503, "Panel unavailable. Retry approval.") from None
-                    if not available:
-                        raise HTTPException(
-                            409, "Username now exists in Marzban. Review the order."
-                        )
+                if trial and not conf.checkout_shop_plans:
+                    raise HTTPException(409, "New trials are paused")
                 begin_business_write(db)
                 db.refresh(row)
                 if status(row) != required:
                     raise HTTPException(409, "Order changed. Review it again.")
                 record(db, row, conf)
+            if not trial:
+                payment = billing.require(db, Payment, row.payment_id or "")
+                if (
+                    payment.status != "confirmed"
+                    or billing.allocated(db, payment_id=payment.id) != total(row) * 10
+                ):
+                    order = view(db, row, conf, owner=True)
+                    db.rollback()
+                    set_retry(sessions, identifier, None)
+                    return {**order, "manual_review": True}
             customer = billing.require(db, Customer, row.customer_id or "")
             backend, username = customer.mapping.backend_id, customer.mapping.upstream_username
             expected_username = row.reserved_username or (row.plan or {}).get("username")
@@ -582,6 +576,7 @@ def retry_one(app: FastAPI) -> None:
         if row is None:
             return
         identifier, actor = row.id, row.telegram_id if row.kind == "trial" else None
+    set_retry(sessions, identifier, now() + timedelta(minutes=2))
     try:
         fulfill(app, identifier, trial_actor=actor)
     except HTTPException as error:

@@ -136,6 +136,7 @@ class Settings(BaseSettings):
             or not self.checkout_bot_username
             or (
                 not plans
+                and (self.checkout_price_toman_per_gib or quotas)
                 and (
                     self.checkout_price_toman_per_gib < 100
                     or not 1 <= len(quotas) <= 12

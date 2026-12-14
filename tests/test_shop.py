@@ -1,4 +1,5 @@
 import os
+import secrets
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -12,12 +13,13 @@ from sqlalchemy import func, select
 
 from keyholder import shop
 from keyholder.backends.base import UpstreamError
-from keyholder.billing_models import Payment, Purchase
+from keyholder.billing_models import Allocation, Payment, Purchase
 from keyholder.checkout_models import ShopOrder
 from keyholder.config import Settings
 from keyholder.main import create_app
 from keyholder.models import Backend, Base, Customer, now
 from tests.support import ADMIN_KEY, HEADERS
+from tests.test_billing import write
 
 KEY = "synthetic-customer-shop-test-key-" + "z" * 24
 BOT = {"Authorization": f"Bearer {KEY}"}
@@ -50,10 +52,13 @@ def test_manual_checkout_and_retry(
     with app.state.sessions.begin() as db:
         db.add(Backend(id="marzban-default", provider="marzban", config_ref="default"))
     panel: dict[str, dict[str, Any]] = {}
+    panel_down = False
 
     def panel_call(
         app: FastAPI, operation: str, backend: str, username: str, **args: Any
     ) -> dict[str, Any]:
+        if panel_down:
+            raise UpstreamError("Synthetic panel outage")
         if operation == "shop-username-available":
             return {"available": username not in panel}
         if operation == "sale-activate":
@@ -122,11 +127,42 @@ def test_manual_checkout_and_retry(
             assert db.scalar(select(func.count(Customer.id))) == 0
             assert db.scalar(select(func.count(Payment.id))) == 0
         assert not panel
+        panel_down = True
         assert admin("checkout-approve-tap", order_id=draft["id"])["status"] == "applying"
-        with app.state.sessions.begin() as db:
-            db.get(ShopOrder, draft["id"]).retry_at = now()
-        shop.retry_one(app)
-        assert admin("checkout-show", order_id=draft["id"])["status"] == "applied"
+        with app.state.sessions() as db:
+            payment = db.scalar(select(Payment))
+            allocation = db.scalar(select(Allocation))
+            assert payment.status == "confirmed"
+            assert (
+                write(
+                    client, f"payments/{payment.id}/void", {"reason": "Synthetic correction"}
+                ).status_code
+                == 409
+            )
+            assert (
+                write(
+                    client,
+                    f"allocations/{allocation.id}/reverse",
+                    {"reason": "Synthetic correction"},
+                ).status_code
+                == 409
+            )
+        panel_down = False
+        app.state.settings = Settings.model_validate(
+            {**config.model_dump(), "checkout_shop_plans": {}}
+        )
+        for expected in ("applying", "applied"):
+            with app.state.sessions.begin() as db:
+                db.get(ShopOrder, draft["id"]).retry_at = now()
+            shop.retry_one(app)
+            assert admin("checkout-show", order_id=draft["id"])["status"] == expected
+        assert (
+            client.post(
+                "/checkout/shop/orders", headers=BOT, json={**actor, "kind": "trial"}
+            ).status_code
+            == 409
+        )
+        app.state.settings = config
         assert admin("checkout-approve-tap", order_id=draft["id"])["status"] == "applied"
         service = client.get("/checkout/shop/services/100001", headers=BOT).json()[0]
         assert client.get("/checkout/shop/services/100002", headers=BOT).json() == []
@@ -171,6 +207,11 @@ def test_manual_checkout_and_retry(
         image = {"file_id": "test_file", "file_unique_id": "test_image", "file_size": 2999999}
         assert post(root + "/receipt", {**referrer, **image})["status"] == "review"
         assert admin("checkout-notices")[0]["receipt"] == {"file_id": "test_file"}
+        admin("checkout-notice-result", notice_id=draft["id"], sent=False)
+        assert admin("checkout-notices") == []
+        with app.state.sessions.begin() as db:
+            db.get(ShopOrder, draft["id"]).owner_notice_retry_at = now()
+        assert admin("checkout-notices")[0]["id"] == draft["id"]
         assert admin("checkout-cancel", order_id=draft["id"])["status"] == "cancelled"
         with app.state.sessions() as db:
             assert db.scalar(select(func.count(Customer.id))) == 2  # Paid service and trial.
@@ -218,7 +259,7 @@ def test_manual_checkout_and_retry(
         assert "subscription_url" not in old_notice
         assert client.get("/checkout/shop/services/100001", headers=BOT).json() == [service]
 
-        monkeypatch.setattr(shop.secrets, "randbelow", lambda _: 12345)
+        monkeypatch.setattr(secrets, "randbelow", lambda _: 12345)
         offer = {"kind": "new", "quota_gib": 10, "username": "unused"}
         abandoned = post("/orders", {**actor, **offer})
         with app.state.sessions.begin() as db:
@@ -229,3 +270,10 @@ def test_manual_checkout_and_retry(
         )
         reclaimed = post("/orders", {**referrer, **offer})
         assert reclaimed["username"] == abandoned["username"] == "unused12345"
+
+        app.state.limiter.limit = 1
+        post("/start", {"telegram_id": "100003", "language": "en"})
+        assert client.get("/checkout/shop/session/100003", headers=BOT).status_code == 429
+        assert client.get("/checkout/shop/session/100004", headers=BOT).status_code == 200
+        for _ in range(2):
+            assert client.get("/checkout/shop/notices", headers=BOT).status_code == 200

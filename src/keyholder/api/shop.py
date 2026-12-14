@@ -1,11 +1,12 @@
 """Private Telegram shop transport."""
 
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
-from sqlalchemy import select
+from pydantic import BaseModel, Field, StrictBool, ValidationError
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from keyholder import billing, checkout, shop
@@ -15,7 +16,25 @@ from keyholder.checkout_models import ShopAccount, ShopOrder, ShopPromo
 from keyholder.db import begin_business_write
 from keyholder.models import now
 
+
+async def limit_customer(request: Request) -> None:
+    actor = request.path_params.get("actor")
+    if actor is None and request.method == "POST":
+        try:
+            actor = checkout.Actor.model_validate(await request.json()).telegram_id
+        except (ValidationError, ValueError):
+            return  # The route validates the request body.
+    elif actor is not None:
+        try:
+            actor = checkout.Actor(telegram_id=actor).telegram_id
+        except ValidationError:
+            return
+    if actor is not None and not request.app.state.limiter.allow("shop:" + actor):
+        raise HTTPException(429, "Rate limit exceeded", headers={"Retry-After": "60"})
+
+
 router = APIRouter(prefix="/checkout/shop", dependencies=[Depends(authenticate)])
+customer_routes = APIRouter(dependencies=[Depends(limit_customer)])
 
 
 class PromoCode(BaseModel):
@@ -26,16 +45,16 @@ class PromoInput(checkout.Actor, PromoCode):
     pass
 
 
-@router.post("/start")
+@customer_routes.post("/start")
 def start(body: shop.Start, request: Request, db: DB) -> dict[str, bool]:
-    shop.settings(request.app)
+    checkout.settings(request.app)
     shop.start(db, body)
     return {"saved": True}
 
 
-@router.get("/session/{actor}")
+@customer_routes.get("/session/{actor}")
 def session(actor: ActorPath, request: Request, db: DB) -> dict[str, Any]:
-    conf = shop.settings(request.app)
+    conf = checkout.settings(request.app)
     account = db.get(ShopAccount, actor)
     order = shop.current(db, actor) or shop.latest(db, actor)
     return {
@@ -47,17 +66,17 @@ def session(actor: ActorPath, request: Request, db: DB) -> dict[str, Any]:
     }
 
 
-@router.post("/screen")
+@customer_routes.post("/screen")
 def screen(body: ScreenInput, request: Request, db: DB) -> dict[str, bool]:
-    shop.settings(request.app)
+    checkout.settings(request.app)
     billing.require(db, ShopAccount, body.telegram_id).message_id = body.message_id
     db.commit()
     return {"saved": True}
 
 
-@router.get("/services/{actor}")
+@customer_routes.get("/services/{actor}")
 def services(actor: ActorPath, request: Request, db: DB) -> list[dict[str, str | None]]:
-    conf = shop.settings(request.app)
+    conf = checkout.settings(request.app)
     return [
         {
             "id": row.id,
@@ -68,9 +87,9 @@ def services(actor: ActorPath, request: Request, db: DB) -> list[dict[str, str |
     ]
 
 
-@router.get("/wallet/{actor}")
+@customer_routes.get("/wallet/{actor}")
 def wallet(actor: ActorPath, request: Request, db: DB) -> dict[str, Any]:
-    conf = shop.settings(request.app)
+    conf = checkout.settings(request.app)
     account = billing.require(db, ShopAccount, actor)
     return {
         "toman": shop.wallet(db, actor),
@@ -78,9 +97,9 @@ def wallet(actor: ActorPath, request: Request, db: DB) -> dict[str, Any]:
     }
 
 
-@router.post("/orders")
+@customer_routes.post("/orders")
 def reserve(body: shop.Offer, request: Request, db: DB) -> dict[str, Any]:
-    conf = shop.settings(request.app)
+    conf = checkout.settings(request.app)
     try:
         row = shop.reserve(request.app, db, body)
     except shop.PANEL_ERRORS:
@@ -88,18 +107,18 @@ def reserve(body: shop.Offer, request: Request, db: DB) -> dict[str, Any]:
     return shop.view(db, row, conf)
 
 
-@router.post("/orders/{identifier}/promo")
+@customer_routes.post("/orders/{identifier}/promo")
 def promo(identifier: UUID, body: PromoInput, request: Request, db: DB) -> dict[str, Any]:
-    conf = shop.settings(request.app)
+    conf = checkout.settings(request.app)
     begin_business_write(db)
     row = shop.owns_order(db, body.telegram_id, str(identifier))
     shop.apply_promo(db, row, body.code)
     return shop.view(db, row, conf)
 
 
-@router.post("/orders/{identifier}/issue")
+@customer_routes.post("/orders/{identifier}/issue")
 def issue(identifier: UUID, body: checkout.Actor, request: Request, db: DB) -> dict[str, Any]:
-    conf = shop.settings(request.app)
+    conf = checkout.settings(request.app)
     begin_business_write(db)
     row = shop.owns_order(db, body.telegram_id, str(identifier))
     if row.kind == "trial" or shop.status(row) not in shop.PAYABLE:
@@ -128,23 +147,23 @@ def issue(identifier: UUID, body: checkout.Actor, request: Request, db: DB) -> d
     return shop.view(db, row, conf)
 
 
-@router.post("/orders/{identifier}/trial")
+@customer_routes.post("/orders/{identifier}/trial")
 def trial(identifier: UUID, body: checkout.Actor, request: Request) -> dict[str, Any]:
     return shop.fulfill(request.app, str(identifier), trial_actor=body.telegram_id)
 
 
-@router.post("/orders/{identifier}/receipt")
+@customer_routes.post("/orders/{identifier}/receipt")
 def receipt(identifier: UUID, body: shop.Proof, request: Request, db: DB) -> dict[str, Any]:
-    conf = shop.settings(request.app)
+    conf = checkout.settings(request.app)
     begin_business_write(db)
     row = shop.owns_order(db, body.telegram_id, str(identifier))
     shop.submit(db, row, body)
     return shop.view(db, row, conf)
 
 
-@router.post("/orders/{identifier}/cancel")
+@customer_routes.post("/orders/{identifier}/cancel")
 def cancel(identifier: UUID, body: checkout.Actor, request: Request, db: DB) -> dict[str, Any]:
-    conf = shop.settings(request.app)
+    conf = checkout.settings(request.app)
     begin_business_write(db)
     row = shop.owns_order(db, body.telegram_id, str(identifier))
     if row.status not in shop.PAYABLE:
@@ -156,9 +175,12 @@ def cancel(identifier: UUID, body: checkout.Actor, request: Request, db: DB) -> 
     return shop.view(db, row, conf)
 
 
+router.include_router(customer_routes)
+
+
 @router.get("/notices")
 def notices(request: Request, db: DB) -> list[dict[str, Any]]:
-    conf = shop.settings(request.app)
+    conf = checkout.settings(request.app)
     return [
         {**shop.view(db, row, conf), "telegram_id": row.telegram_id}
         for row in db.scalars(
@@ -166,6 +188,10 @@ def notices(request: Request, db: DB) -> list[dict[str, Any]]:
             .where(
                 ShopOrder.status.in_(("applied", "cancelled")),
                 ShopOrder.customer_notified_at.is_(None),
+                or_(
+                    ShopOrder.customer_notice_retry_at.is_(None),
+                    ShopOrder.customer_notice_retry_at <= now(),
+                ),
                 ShopOrder.approved_at.is_not(None) | ShopOrder.proof_digest.is_not(None),
             )
             .order_by(ShopOrder.created_at)
@@ -174,11 +200,18 @@ def notices(request: Request, db: DB) -> list[dict[str, Any]]:
     ]
 
 
+class CustomerNoticeResult(checkout.Actor):
+    sent: StrictBool = True
+
+
 @router.post("/notices/{identifier}")
-def ack(identifier: UUID, body: checkout.Actor, request: Request, db: DB) -> dict[str, bool]:
-    shop.settings(request.app)
+def ack(identifier: UUID, body: CustomerNoticeResult, request: Request, db: DB) -> dict[str, bool]:
+    checkout.settings(request.app)
     row = shop.owns_order(db, body.telegram_id, str(identifier))
-    row.customer_notified_at = now()
+    if body.sent:
+        row.customer_notified_at = now()
+    else:
+        row.customer_notice_retry_at = now() + timedelta(minutes=2)
     db.commit()
     return {"saved": True}
 
